@@ -2,6 +2,8 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
+import AnalystQueuePage from './pages/AnalystQueuePage'
+import CommunityFeedPage from './pages/CommunityFeedPage'
 import LoginPage from './pages/LoginPage'
 import MyReportsPage from './pages/MyReportsPage'
 import RegisterPage from './pages/RegisterPage'
@@ -17,6 +19,7 @@ export default function App() {
             <Routes>
               <Route path="/login" element={<LoginPage />} />
               <Route path="/register" element={<RegisterPage />} />
+              <Route path="/feed" element={<CommunityFeedPage />} />
               <Route
                 path="/scan"
                 element={
@@ -30,6 +33,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <MyReportsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/analyst"
+                element={
+                  <ProtectedRoute allowedRoles={['Analyst', 'Admin']}>
+                    <AnalystQueuePage />
                   </ProtectedRoute>
                 }
               />

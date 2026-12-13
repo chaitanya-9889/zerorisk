@@ -51,55 +51,45 @@ export default function Navbar() {
             </div>
           </Link>
 
-          {isAuthenticated && (
-            <nav className="flex flex-wrap items-center gap-1.5">
-              <NavLink to="/scan" className={navLinkClass}>
-                <ScanSearch className="h-4 w-4" />
-                <span>Scan</span>
-              </NavLink>
-              <NavLink to="/my-reports" className={navLinkClass}>
-                <FileSearch className="h-4 w-4" />
-                <span>My Reports</span>
-              </NavLink>
+          <nav className="flex flex-wrap items-center gap-1.5">
+            {isAuthenticated && (
+              <>
+                <NavLink to="/scan" className={navLinkClass}>
+                  <ScanSearch className="h-4 w-4" />
+                  <span>Scan</span>
+                </NavLink>
+                <NavLink to="/my-reports" className={navLinkClass}>
+                  <FileSearch className="h-4 w-4" />
+                  <span>My Reports</span>
+                </NavLink>
+              </>
+            )}
 
+            <NavLink to="/feed" className={navLinkClass}>
+              <Globe className="h-4 w-4" />
+              <span>Community Feed</span>
+            </NavLink>
+
+            {isAuthenticated && isAnalystOrAdmin && (
+              <NavLink to="/analyst" className={navLinkClass}>
+                <ClipboardCheck className="h-4 w-4" />
+                <span>Analyst Queue</span>
+              </NavLink>
+            )}
+
+            {isAuthenticated && isAdmin && (
               <span
-                title="Community Feed launches in Weeks 9-10"
-                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500"
+                title="Admin Analytics launches in Weeks 11-12"
+                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400/60"
               >
-                <Globe className="h-3.5 w-3.5" />
-                <span>Community Feed</span>
-                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                <BarChart3 className="h-3.5 w-3.5" />
+                <span>Admin Analytics</span>
+                <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300/70">
                   Next Sprint
                 </span>
               </span>
-
-              {isAnalystOrAdmin && (
-                <span
-                  title="Analyst Queue launches in Weeks 9-10"
-                  className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-amber-400/60"
-                >
-                  <ClipboardCheck className="h-3.5 w-3.5" />
-                  <span>Analyst Queue</span>
-                  <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300/70">
-                    Next Sprint
-                  </span>
-                </span>
-              )}
-
-              {isAdmin && (
-                <span
-                  title="Admin Analytics launches in Weeks 11-12"
-                  className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400/60"
-                >
-                  <BarChart3 className="h-3.5 w-3.5" />
-                  <span>Admin Analytics</span>
-                  <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300/70">
-                    Next Sprint
-                  </span>
-                </span>
-              )}
-            </nav>
-          )}
+            )}
+          </nav>
         </div>
 
         <div className="flex items-center gap-3">

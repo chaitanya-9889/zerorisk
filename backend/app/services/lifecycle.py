@@ -8,7 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from ..models import Report, ReportChannel, ReportStatus, ReviewLog, User
-from ..schemas.reports import ReportDetailResponse, ReportSummaryResponse, UrlIntelResponse
+from ..schemas.reports import ReportDetailResponse, ReportSummaryResponse, UrlIntelResponse, WaveClusterResponse
 from ..schemas.whois import WhoisResponse
 from .url_intel import reconstruct_url_intel_from_features
 from .whois_service import get_cached_whois
@@ -71,8 +71,9 @@ def build_report_detail_response(
     report: Report,
     whois_resp: WhoisResponse | None = None,
     url_intel: UrlIntelResponse | None = None,
+    wave_cluster: WaveClusterResponse | None = None,
 ) -> ReportDetailResponse:
-    """Serialize a Report with risk_features, review_logs, cached WHOIS, and URL intel."""
+    """Serialize a Report with risk_features, review_logs, cached WHOIS, URL intel, and wave info."""
     resolved_url_intel = url_intel
     if resolved_url_intel is None and report.channel in (ReportChannel.URL, ReportChannel.IMAGE):
         resolved_url_intel = reconstruct_url_intel_from_features(
@@ -95,8 +96,11 @@ def build_report_detail_response(
         resolved_whois = get_cached_whois(db, whois_target)
 
     summary = ReportSummaryResponse.model_validate(report)
+    summary_data = summary.model_dump()
+    if wave_cluster is not None:
+        summary_data["wave_cluster"] = wave_cluster
     return ReportDetailResponse(
-        **summary.model_dump(),
+        **summary_data,
         whois=resolved_whois,
         url_intel=resolved_url_intel,
         review_logs=report.review_logs,

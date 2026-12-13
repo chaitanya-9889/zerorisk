@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ..models import ReportChannel, ReportStatus
 from .whois import WhoisResponse
+
+
+class WaveClusterResponse(BaseModel):
+    """Deterministic active scam wave metadata shared across related reports."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    cluster_key: str
+    cluster_type: str
+    indicator: str
+    match_count: int
+    is_active_wave: bool
+    label: str | None = None
+    latest_seen_at: datetime | None = None
 
 
 class UrlHopResponse(BaseModel):
@@ -96,6 +111,7 @@ class ReportSummaryResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     risk_features: list[RiskFeatureResponse] = []
+    wave_cluster: WaveClusterResponse | None = None
 
 
 class ReportDetailResponse(ReportSummaryResponse):
@@ -107,12 +123,13 @@ class ReportDetailResponse(ReportSummaryResponse):
 
 
 class ReportListResponse(BaseModel):
-    """Paginated list of reports."""
+    """Paginated list of reports with optional active scam wave highlights."""
 
     items: list[ReportSummaryResponse]
     total: int
     limit: int
     offset: int
+    top_waves: list[WaveClusterResponse] = []
 
 
 class ReportStatusUpdateRequest(BaseModel):
@@ -120,6 +137,13 @@ class ReportStatusUpdateRequest(BaseModel):
 
     new_status: ReportStatus
     notes: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_status_alias(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "new_status" not in data and "status" in data:
+            return {**data, "new_status": data["status"]}
+        return data
 
     @field_validator("notes")
     @classmethod

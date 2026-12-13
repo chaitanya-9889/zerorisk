@@ -128,12 +128,19 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <p className="mt-6 text-center text-xs text-slate-400">
-          Don&apos;t have an account?{' '}
-          <Link to="/register" className="font-semibold text-cyan-400 hover:text-cyan-300">
-            Create one
-          </Link>
-        </p>
+        <div className="mt-6 space-y-2 text-center text-xs text-slate-400">
+          <p>
+            Don&apos;t have an account?{' '}
+            <Link to="/register" className="font-semibold text-cyan-400 hover:text-cyan-300">
+              Create one
+            </Link>
+          </p>
+          <p>
+            <Link to="/feed" className="font-medium text-slate-400 underline-offset-2 hover:text-cyan-300 hover:underline">
+              Browse Public Scam Feed
+            </Link>
+          </p>
+        </div>
       </div>
     </div>
   )

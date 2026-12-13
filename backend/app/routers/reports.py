@@ -24,6 +24,7 @@ from ..schemas.reports import (  # noqa: E402
     ReportListResponse,
     ReportSubmitRequest,
     ReportSummaryResponse,
+    RiskFeatureResponse,
     UrlIntelResponse,
 )
 from ..schemas.whois import WhoisResponse  # noqa: E402
@@ -33,6 +34,12 @@ from ..services.ai_verifier import (  # noqa: E402
     ImageVerificationResult,
     verify_image_with_gemini,
     verify_with_gemini,
+)
+from ..services.clustering import (  # noqa: E402
+    attach_wave_clusters,
+    load_wave_corpus,
+    summarize_top_waves,
+    to_wave_cluster_response,
 )
 from ..services.lifecycle import build_report_detail_response  # noqa: E402
 from ..services.qr_decoder import decode_qr_payloads  # noqa: E402
@@ -510,7 +517,7 @@ def get_community_feed(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> ReportListResponse:
-    """Public searchable feed displaying only Confirmed scam reports."""
+    """Public searchable feed displaying only Confirmed scam reports and verified scam waves."""
     conditions = [Report.status == ReportStatus.CONFIRMED]
     if channel is not None:
         conditions.append(Report.channel == channel)
@@ -518,19 +525,42 @@ def get_community_feed(
         conditions.append(Report.content.ilike(f"%{search.strip()}%"))
 
     total = db.scalar(select(func.count(Report.id)).where(*conditions)) or 0
-    rows = db.scalars(
-        select(Report)
-        .options(selectinload(Report.risk_features))
-        .where(*conditions)
-        .order_by(Report.updated_at.desc(), Report.id.desc())
-        .offset(offset)
-        .limit(limit)
-    ).all()
+    rows = list(
+        db.scalars(
+            select(Report)
+            .options(selectinload(Report.risk_features))
+            .where(*conditions)
+            .order_by(Report.updated_at.desc(), Report.id.desc())
+            .offset(offset)
+            .limit(limit)
+        ).all()
+    )
+
+    confirmed_corpus = load_wave_corpus(db, confirmed_only=True)
+    clusters = attach_wave_clusters(rows, confirmed_corpus)
+    corpus_clusters = attach_wave_clusters(confirmed_corpus, confirmed_corpus)
+    top_waves = summarize_top_waves(corpus_clusters)
+
+    items: list[ReportSummaryResponse] = []
+    for row in rows:
+        top_feats = [
+            RiskFeatureResponse.model_validate(feat)
+            for feat in sorted(row.risk_features, key=lambda f: abs(f.impact_score), reverse=True)[:4]
+        ]
+        summary = ReportSummaryResponse.model_validate(row).model_copy(
+            update={
+                "risk_features": top_feats,
+                "wave_cluster": to_wave_cluster_response(clusters[row.id]),
+            }
+        )
+        items.append(summary)
+
     return ReportListResponse(
-        items=[ReportSummaryResponse.model_validate(r) for r in rows],
+        items=items,
         total=int(total),
         limit=limit,
         offset=offset,
+        top_waves=top_waves,
     )
 
 
@@ -540,7 +570,7 @@ def get_report_detail(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ReportDetailResponse:
-    """Return full report details including risk features, WHOIS cache, and review logs."""
+    """Return full report details including risk features, WHOIS cache, wave cluster, and audit logs."""
     report = db.scalar(
         select(Report)
         .options(selectinload(Report.risk_features), selectinload(Report.review_logs))
@@ -558,4 +588,11 @@ def get_report_detail(
             detail="You do not have permission to view this report",
         )
 
-    return build_report_detail_response(db, report)
+    wave_resp = None
+    if is_confirmed or is_privileged:
+        corpus = load_wave_corpus(db, confirmed_only=is_confirmed)
+        wave_info = attach_wave_clusters([report], corpus).get(report.id)
+        if wave_info is not None:
+            wave_resp = to_wave_cluster_response(wave_info)
+
+    return build_report_detail_response(db, report, wave_cluster=wave_resp)
