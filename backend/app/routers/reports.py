@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -24,16 +24,34 @@ from ..schemas.reports import (  # noqa: E402
     ReportListResponse,
     ReportSubmitRequest,
     ReportSummaryResponse,
+    UrlIntelResponse,
 )
 from ..schemas.whois import WhoisResponse  # noqa: E402
-from ..services.ai_verifier import AIVerificationResult, verify_with_gemini  # noqa: E402
+from ..services.ai_verifier import (  # noqa: E402
+    AIVerificationResult,
+    GeminiServiceUnavailableError,
+    ImageVerificationResult,
+    verify_image_with_gemini,
+    verify_with_gemini,
+)
 from ..services.lifecycle import build_report_detail_response  # noqa: E402
+from ..services.qr_decoder import decode_qr_payloads  # noqa: E402
+from ..services.url_intel import (  # noqa: E402
+    UrlIntelResult,
+    analyze_url_intel,
+    build_url_intel_feature_dicts,
+    compute_url_intel_floor_score,
+    to_url_intel_response,
+)
 from ..services.whois_service import FALLBACK_STATUS, lookup_whois  # noqa: E402
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 URL_AMBIGUOUS_LOW = 25
 URL_AMBIGUOUS_HIGH = 75
+ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
+MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
+IMAGE_READ_CHUNK_BYTES = 64 * 1024
 
 
 def _should_invoke_layer2(channel: ReportChannel, layer1_score: int) -> bool:
@@ -52,13 +70,38 @@ def _compute_hybrid_score(layer1_score: int, ai_result: AIVerificationResult | N
     return float(round(0.7 * ai_result.risk_score + 0.3 * layer1_score))
 
 
+def _analyze_url_with_redirects(raw_url: str) -> tuple[int, list[dict], UrlIntelResult]:
+    """Run safe redirect unwrapping, Punycode/lookalike inspection, and Layer 1 URL ML scoring."""
+    intel = analyze_url_intel(raw_url)
+    orig_pred = predict_url(raw_url)
+    best_score = int(orig_pred["risk_score"])
+    best_features = list(orig_pred["top_features"])
+
+    if (
+        intel.final_url
+        and intel.final_url != intel.original_url
+        and intel.trace_status != "blocked_private_ip"
+    ):
+        try:
+            final_pred = predict_url(intel.final_url)
+            final_score = int(final_pred["risk_score"])
+            if final_score > best_score:
+                best_score = final_score
+                best_features = list(final_pred["top_features"])
+        except ValueError:
+            pass
+
+    return best_score, best_features, intel
+
+
 def _build_report_features(
     report_id: int,
     layer1_features: list[dict],
-    ai_result: AIVerificationResult | None,
+    ai_result: AIVerificationResult | ImageVerificationResult | None,
     whois_feature: RiskFeature | None,
+    url_intel_features: list[dict] | None = None,
 ) -> list[RiskFeature]:
-    """Assemble persisted RiskFeature rows combining Layer 2 semantics, Layer 1 ML, and WHOIS."""
+    """Assemble persisted RiskFeature rows combining Layer 2 semantics, URL intel, Layer 1 ML, and WHOIS."""
     rows: list[RiskFeature] = []
 
     if ai_result is not None:
@@ -90,6 +133,17 @@ def _build_report_features(
         layer1_cap = 2
     else:
         layer1_cap = len(layer1_features)
+
+    for item in (url_intel_features or []):
+        rows.append(
+            RiskFeature(
+                report_id=report_id,
+                feature_name=str(item["feature_name"])[:120],
+                feature_value=str(item["feature_value"])[:255],
+                impact_score=float(item["impact_score"]),
+                description=str(item["description"]),
+            )
+        )
 
     for item in layer1_features[:layer1_cap]:
         rows.append(
@@ -147,7 +201,7 @@ def submit_report(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ReportDetailResponse:
-    """Submit a URL, SMS, or email for explainable ML scoring and optional WHOIS enrichment."""
+    """Submit a URL, SMS, or email for explainable ML scoring and optional WHOIS/URL-intel enrichment."""
     report = Report(
         user_id=current_user.id,
         channel=payload.channel,
@@ -157,18 +211,34 @@ def submit_report(
     db.add(report)
     db.flush()
 
+    url_intel_result: UrlIntelResult | None = None
+    url_intel_features: list[dict] = []
+
     if payload.channel == ReportChannel.URL:
-        prediction = predict_url(payload.content)
-        try:
-            whois_resp: WhoisResponse | None = lookup_whois(db, payload.content)
-        except ValueError:
+        layer1_score, layer1_features, url_intel_result = _analyze_url_with_redirects(payload.content)
+        url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        whois_target = (
+            url_intel_result.final_url
+            if (
+                url_intel_result.final_url
+                and url_intel_result.final_url != url_intel_result.original_url
+                and url_intel_result.trace_status != "blocked_private_ip"
+            )
+            else payload.content
+        )
+        if url_intel_result.trace_status == "blocked_private_ip" and url_intel_result.final_url == url_intel_result.original_url:
             whois_resp = None
+        else:
+            try:
+                whois_resp = lookup_whois(db, whois_target)
+            except ValueError:
+                whois_resp = None
     else:
         prediction = predict_text(payload.content)
+        layer1_score = int(prediction["risk_score"])
+        layer1_features = list(prediction["top_features"])
         whois_resp = None
 
-    layer1_score = int(prediction["risk_score"])
-    layer1_features = list(prediction["top_features"])
     ai_result: AIVerificationResult | None = None
     if _should_invoke_layer2(payload.channel, layer1_score):
         if payload.channel == ReportChannel.URL:
@@ -178,6 +248,7 @@ def submit_report(
                 layer1_score=layer1_score,
                 layer1_features=layer1_features,
                 whois_resp=whois_resp,
+                url_intel=url_intel_result,
             )
         else:
             ai_result = verify_with_gemini(
@@ -191,10 +262,14 @@ def submit_report(
         layer1_features=layer1_features,
         ai_result=ai_result,
         whois_feature=whois_feature,
+        url_intel_features=url_intel_features,
     )
 
     db.add_all(features)
-    report.risk_score = _compute_hybrid_score(layer1_score, ai_result)
+    final_score = _compute_hybrid_score(layer1_score, ai_result)
+    if url_intel_result is not None:
+        final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
+    report.risk_score = final_score
     report.status = ReportStatus.AUTO_SCORED
     report.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -205,7 +280,200 @@ def submit_report(
         .where(Report.id == report.id)
     )
     assert loaded is not None
-    return build_report_detail_response(db, loaded, whois_resp)
+    url_intel_resp: UrlIntelResponse | None = (
+        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
+    )
+    return build_report_detail_response(db, loaded, whois_resp, url_intel=url_intel_resp)
+
+
+def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
+    """Validate allowed image MIME type and read upload safely in chunks capped at 5 MB."""
+    mime_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if mime_type not in ALLOWED_IMAGE_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported image format. Please upload a PNG, JPEG, or WEBP file.",
+        )
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    file.file.seek(0)
+    while True:
+        chunk = file.file.read(IMAGE_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_IMAGE_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Image file exceeds the 5 MB upload limit.",
+            )
+        chunks.append(chunk)
+
+    image_bytes = b"".join(chunks)
+    if not image_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded image file is empty.",
+        )
+    return image_bytes, mime_type
+
+
+def _format_decoded_qr_summary(decoded_qrs: list[dict]) -> str:
+    """Render concise ground-truth text from locally decoded QR payloads."""
+    parts: list[str] = []
+    for qr in decoded_qrs[:3]:
+        qr_type = qr.get("type")
+        if qr_type == "upi":
+            upi_bits: list[str] = []
+            if qr.get("payee_name"):
+                upi_bits.append(f"Payee: {qr['payee_name']}")
+            if qr.get("vpa"):
+                upi_bits.append(f"VPA: {qr['vpa']}")
+            if qr.get("amount"):
+                upi_bits.append(f"Amount: Rs.{qr['amount']}")
+            if qr.get("note"):
+                upi_bits.append(f"Note: {qr['note']}")
+            parts.append(
+                f"UPI QR ({', '.join(upi_bits)})" if upi_bits else f"UPI QR: {qr.get('text', '')}"
+            )
+        elif qr_type == "url":
+            parts.append(f"QR URL: {qr.get('text', '')}")
+        else:
+            parts.append(f"QR Text: {qr.get('text', '')}")
+    return "; ".join(parts)
+
+
+def _merge_extracted_image_urls(
+    decoded_qrs: list[dict],
+    gemini_urls: list[str],
+) -> list[str]:
+    """Combine locally decoded QR URLs/UPI links with Gemini extracted_urls, deduplicated."""
+    merged: list[str] = []
+    for qr in decoded_qrs:
+        text = str(qr.get("text") or "").strip()
+        if text and (
+            qr.get("type") in ("url", "upi")
+            or text.lower().startswith(("http://", "https://", "upi://"))
+        ):
+            if text not in merged:
+                merged.append(text)
+    for url in gemini_urls:
+        cleaned = str(url or "").strip()
+        if cleaned and cleaned not in merged:
+            merged.append(cleaned)
+    return merged
+
+
+def _build_concise_image_summary(
+    ai_result: ImageVerificationResult,
+    decoded_qrs: list[dict] | None = None,
+    merged_urls: list[str] | None = None,
+) -> str:
+    """Format a compact <=1000 char text summary grounded in decoded QR data."""
+    image_type = "qr_code" if decoded_qrs and ai_result.image_type == "screenshot" else ai_result.image_type
+    prefix = f"[Image/QR Scan - {image_type}] "
+
+    qr_summary = _format_decoded_qr_summary(decoded_qrs or [])
+    ocr_text = ai_result.extracted_text.strip()
+    if qr_summary and ocr_text:
+        body = f"{qr_summary} | {ocr_text}"
+    elif qr_summary:
+        body = qr_summary
+    else:
+        body = ocr_text or ai_result.verdict_summary.strip()
+
+    all_links = merged_urls if merged_urls is not None else list(ai_result.extracted_urls)
+    if all_links:
+        links_suffix = f" | Links: {', '.join(all_links[:3])}"
+        available_body = 1000 - len(prefix) - len(links_suffix)
+        if available_body > 40:
+            return f"{prefix}{body[:available_body]}{links_suffix}"
+        if len(prefix) + len(links_suffix) <= 1000:
+            return f"{prefix}{body[:max(0, available_body)]}{links_suffix}"[:1000]
+    return f"{prefix}{body}"[:1000]
+
+
+@router.post("/submit-image", response_model=ReportDetailResponse, status_code=status.HTTP_201_CREATED)
+def submit_image_report(
+    file: UploadFile = File(...),
+    context_note: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> ReportDetailResponse:
+    """Analyze an uploaded screenshot or QR code using local QR decoding, Gemini Vision, and URL intel."""
+    image_bytes, mime_type = _read_validated_image_upload(file)
+    cleaned_note = context_note.strip()[:500] if context_note and context_note.strip() else None
+    decoded_qrs = decode_qr_payloads(image_bytes)
+
+    try:
+        ai_result = verify_image_with_gemini(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            context_note=cleaned_note,
+            decoded_qrs=decoded_qrs,
+        )
+    except GeminiServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    merged_urls = _merge_extracted_image_urls(decoded_qrs, ai_result.extracted_urls)
+    http_urls = [u for u in merged_urls if u.lower().startswith(("http://", "https://"))]
+    url_intel_result: UrlIntelResult | None = None
+    url_intel_features: list[dict] = []
+    high_impact_url_ml_features: list[dict] = []
+    final_risk_score = float(ai_result.risk_score)
+
+    if http_urls:
+        first_url = http_urls[0]
+        url_ml_score, url_ml_features, url_intel_result = _analyze_url_with_redirects(first_url)
+        url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        url_effective_score = max(url_ml_score, compute_url_intel_floor_score(url_intel_result))
+        final_risk_score = max(final_risk_score, float(url_effective_score))
+        high_impact_url_ml_features = [
+            f for f in url_ml_features if abs(float(f.get("impact_score", 0.0))) >= 0.25
+        ][:2]
+
+    summary_text = _build_concise_image_summary(
+        ai_result=ai_result,
+        decoded_qrs=decoded_qrs,
+        merged_urls=merged_urls,
+    )
+    report = Report(
+        user_id=current_user.id,
+        channel=ReportChannel.IMAGE,
+        content=summary_text,
+        status=ReportStatus.SUBMITTED,
+    )
+    db.add(report)
+    db.flush()
+
+    features = _build_report_features(
+        report_id=report.id,
+        layer1_features=high_impact_url_ml_features,
+        ai_result=ai_result,
+        whois_feature=None,
+        url_intel_features=url_intel_features,
+    )
+    db.add_all(features)
+
+    report.risk_score = final_risk_score
+    report.status = ReportStatus.AUTO_SCORED
+    report.updated_at = datetime.now(timezone.utc)
+    db.commit()
+
+    loaded = db.scalar(
+        select(Report)
+        .options(selectinload(Report.risk_features), selectinload(Report.review_logs))
+        .where(Report.id == report.id)
+    )
+    assert loaded is not None
+    url_intel_resp: UrlIntelResponse | None = (
+        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
+    )
+    return build_report_detail_response(db, loaded, url_intel=url_intel_resp)
 
 
 @router.get("/my", response_model=ReportListResponse)

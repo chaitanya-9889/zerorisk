@@ -1,12 +1,15 @@
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Clock,
+  GitBranch,
   Globe,
   Info,
   Link2,
   Mail,
   MessageSquare,
+  QrCode,
   ShieldAlert,
   ShieldCheck,
   X,
@@ -24,6 +27,37 @@ const CHANNEL_META = {
   url: { label: 'URL', icon: Link2 },
   sms: { label: 'SMS', icon: MessageSquare },
   email: { label: 'Email', icon: Mail },
+  image: { label: 'Image / QR', icon: QrCode },
+}
+
+const TRACE_STATUS_STYLES = {
+  ok: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  blocked_private_ip: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+  max_hops_reached: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+  timeout: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+  unreachable: 'border-slate-600 bg-slate-800 text-slate-300',
+}
+
+function parseImageSummary(content) {
+  const raw = String(content || '')
+  const match = raw.match(/^\[Image\/QR Scan - ([^\]]+)\]\s*(.*)$/s)
+  if (!match) {
+    return null
+  }
+  const imageType = match[1].trim()
+  const rest = match[2].trim()
+  const [textPart, linksPart] = rest.split(/\s*\|\s*Links:\s*/)
+  const links = linksPart
+    ? linksPart
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : []
+  return {
+    imageType,
+    extractedText: (textPart || '').trim(),
+    links,
+  }
 }
 
 function getRiskBand(score) {
@@ -95,6 +129,20 @@ export default function RiskCard({ report, onClose }) {
     whois.status === 'WHOIS Unavailable / Privacy Protected' ||
     whois.domain_age_days === null ||
     whois.domain_age_days === undefined
+
+  const urlIntel = report.url_intel || null
+  const hasUrlIntelFeatures = features.some((f) =>
+    String(f.feature_name || '').startsWith('url_'),
+  )
+  const showUrlIntelPanel = Boolean(urlIntel || hasUrlIntelFeatures)
+  const imageSummary = report.channel === 'image' ? parseImageSummary(report.content) : null
+  const hasSpoofingAlert = Boolean(
+    urlIntel &&
+      (urlIntel.trace_status === 'blocked_private_ip' ||
+        urlIntel.has_punycode ||
+        urlIntel.has_mixed_script ||
+        (urlIntel.lookalike_brands && urlIntel.lookalike_brands.length > 0)),
+  )
 
   return (
     <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-2xl shadow-black/40 sm:p-6">
@@ -188,12 +236,172 @@ export default function RiskCard({ report, onClose }) {
         <div className="flex flex-col justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Analyzed Payload
+              {report.channel === 'image' ? 'Image / QR Extracted Summary' : 'Analyzed Payload'}
             </p>
-            <div className="mt-2 max-h-36 overflow-y-auto break-words rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 font-mono text-xs leading-relaxed text-slate-200">
-              {report.content}
-            </div>
+            {imageSummary ? (
+              <div className="mt-2 space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-semibold uppercase text-cyan-300">
+                    {imageSummary.imageType.replaceAll('_', ' ')}
+                  </span>
+                </div>
+                <p className="max-h-28 overflow-y-auto break-words font-mono text-xs leading-relaxed text-slate-200">
+                  {imageSummary.extractedText || report.content}
+                </p>
+                {imageSummary.links.length > 0 && (
+                  <div className="border-t border-slate-800 pt-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Extracted QR / Embedded Links
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {imageSummary.links.map((link) => (
+                        <code
+                          key={link}
+                          className="max-w-full break-all rounded-md border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-amber-300"
+                        >
+                          {link}
+                        </code>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="mt-2 max-h-36 overflow-y-auto break-words rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 font-mono text-xs leading-relaxed text-slate-200">
+                {report.content}
+              </div>
+            )}
           </div>
+
+          {showUrlIntelPanel && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <GitBranch className="h-4 w-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-white">
+                    Redirect Unwrapper &amp; Domain Spoofing
+                  </h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {urlIntel?.is_shortener && (
+                    <span className="rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                      URL Shortener
+                    </span>
+                  )}
+                  {urlIntel?.trace_status && (
+                    <span
+                      className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                        TRACE_STATUS_STYLES[urlIntel.trace_status] || TRACE_STATUS_STYLES.unreachable
+                      }`}
+                    >
+                      {urlIntel.trace_status}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {urlIntel && (
+                <div className="mt-3 space-y-2.5 text-xs">
+                  {urlIntel.hop_chain && urlIntel.hop_chain.length > 0 ? (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        Redirect Hop Chain ({urlIntel.redirect_count} redirect
+                        {urlIntel.redirect_count === 1 ? '' : 's'})
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {urlIntel.hop_chain.map((hop, idx) => (
+                          <div key={`${hop.url}-${idx}`} className="flex items-center gap-1.5">
+                            <span className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[11px] text-slate-200">
+                              <span className="truncate" title={hop.url}>
+                                {hop.url}
+                              </span>
+                              <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-cyan-300">
+                                {hop.status_code}
+                              </span>
+                            </span>
+                            {(idx < urlIntel.hop_chain.length - 1 ||
+                              (urlIntel.final_url && urlIntel.final_url !== hop.url)) && (
+                              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                            )}
+                          </div>
+                        ))}
+                        {urlIntel.final_url &&
+                          urlIntel.final_url !==
+                            urlIntel.hop_chain[urlIntel.hop_chain.length - 1]?.url && (
+                            <span className="inline-flex max-w-[260px] items-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1 font-mono text-[11px] text-rose-200">
+                              <span className="truncate" title={urlIntel.final_url}>
+                                {urlIntel.final_url}
+                              </span>
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-slate-300">
+                      {urlIntel.trace_status === 'ok'
+                        ? `Direct URL — no redirects detected (${urlIntel.original_url})`
+                        : urlIntel.trace_status === 'blocked_private_ip'
+                          ? `SSRF guard blocked private/local target: ${urlIntel.final_url}`
+                          : `Live redirect trace did not complete (${urlIntel.trace_status})`}
+                    </div>
+                  )}
+
+                  {urlIntel.trace_status === 'blocked_private_ip' && (
+                    <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/15 p-2.5 text-rose-200">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                      <div>
+                        <p className="font-semibold">SSRF / Private Network Target Blocked</p>
+                        <p className="mt-0.5 text-rose-200/80">
+                          Destination <code className="text-rose-100">{urlIntel.final_url}</code>{' '}
+                          resolved to a private, loopback, or disallowed scheme target.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {(urlIntel.has_punycode || urlIntel.has_mixed_script) && (
+                    <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 text-amber-200">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                      <div>
+                        <p className="font-semibold">Punycode / Homograph Spoofing Signal</p>
+                        <p className="mt-0.5 text-amber-200/85">
+                          Decoded Unicode domain:{' '}
+                          <code className="rounded bg-slate-950 px-1.5 py-0.5 text-amber-300">
+                            {urlIntel.decoded_domain || urlIntel.final_url}
+                          </code>
+                          {urlIntel.has_mixed_script ? ' (mixed Unicode scripts detected)' : ''}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {urlIntel.lookalike_brands && urlIntel.lookalike_brands.length > 0 && (
+                    <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                      <div>
+                        <p className="font-semibold">
+                          Brand Lookalike / Typosquat Detected:{' '}
+                          {urlIntel.lookalike_brands.join(', ')}
+                        </p>
+                        {urlIntel.lookalike_targets && urlIntel.lookalike_targets.length > 0 && (
+                          <p className="mt-0.5 text-rose-200/80">
+                            Official domain(s): {urlIntel.lookalike_targets.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {!hasSpoofingAlert && (
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <span>No Punycode or protected brand lookalike spoofing detected.</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {report.channel === 'url' && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">

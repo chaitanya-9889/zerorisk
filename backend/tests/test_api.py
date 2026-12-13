@@ -47,6 +47,7 @@ def test_openapi_routes_and_cors_headers() -> None:
             "/auth/me",
             "/whois/{domain}",
             "/reports/submit",
+            "/reports/submit-image",
             "/reports/my",
             "/reports/feed",
             "/reports/{report_id}",
@@ -301,7 +302,7 @@ def test_full_api_workflow_rbac_lifecycle_feed_and_analytics(
             assert analytics["confirmed_count"] >= 1
             assert analytics["false_positive_count"] >= 1
             assert 0.0 <= analytics["false_positive_rate"] <= 1.0
-            assert set(analytics["counts_by_channel"].keys()) == {"url", "sms", "email"}
+            assert set(analytics["counts_by_channel"].keys()) == {"url", "sms", "email", "image"}
             assert len(analytics["daily_trend"]) == 14
     finally:
         with SessionLocal() as db:

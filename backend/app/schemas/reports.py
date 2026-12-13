@@ -10,11 +10,42 @@ from ..models import ReportChannel, ReportStatus
 from .whois import WhoisResponse
 
 
+class UrlHopResponse(BaseModel):
+    """Single HTTP redirect hop recorded during safe HEAD-only unwrapping."""
+
+    url: str
+    status_code: int
+
+
+class UrlIntelResponse(BaseModel):
+    """Redirect trace and Punycode/brand-lookalike intelligence for URL/image reports."""
+
+    original_url: str
+    final_url: str
+    redirect_count: int = 0
+    hop_chain: list[UrlHopResponse] = []
+    is_shortener: bool = False
+    trace_status: str = "ok"
+    has_punycode: bool = False
+    decoded_domain: str | None = None
+    has_mixed_script: bool = False
+    lookalike_brands: list[str] = []
+    lookalike_targets: list[str] = []
+    spoofing_signals: list[str] = []
+
+
 class ReportSubmitRequest(BaseModel):
     """Payload for multi-channel scam/phishing analysis."""
 
     channel: ReportChannel
     content: str = Field(min_length=1, max_length=20000)
+
+    @field_validator("channel")
+    @classmethod
+    def reject_image_channel_on_json_submit(cls, value: ReportChannel) -> ReportChannel:
+        if value == ReportChannel.IMAGE:
+            raise ValueError("Image and QR scans must be submitted via POST /reports/submit-image.")
+        return value
 
     @field_validator("content")
     @classmethod
@@ -68,9 +99,10 @@ class ReportSummaryResponse(BaseModel):
 
 
 class ReportDetailResponse(ReportSummaryResponse):
-    """Full Explainable Risk Card including WHOIS enrichment and audit logs."""
+    """Full Explainable Risk Card including WHOIS enrichment, URL intel, and audit logs."""
 
     whois: WhoisResponse | None = None
+    url_intel: UrlIntelResponse | None = None
     review_logs: list[ReviewLogResponse] = []
 
 

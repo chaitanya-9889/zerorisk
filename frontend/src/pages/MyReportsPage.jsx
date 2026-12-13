@@ -8,6 +8,7 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  QrCode,
   RefreshCw,
   Search,
 } from 'lucide-react'
@@ -20,6 +21,7 @@ const CHANNEL_FILTERS = [
   { id: 'url', label: 'URL' },
   { id: 'sms', label: 'SMS' },
   { id: 'email', label: 'Email' },
+  { id: 'image', label: 'Image / QR' },
 ]
 
 const STATUS_FILTERS = ['All', 'Auto-scored', 'Under Review', 'Confirmed', 'False Positive']
@@ -36,6 +38,14 @@ const CHANNEL_ICONS = {
   url: Link2,
   sms: MessageSquare,
   email: Mail,
+  image: QrCode,
+}
+
+const CHANNEL_LABELS = {
+  url: 'URL',
+  sms: 'SMS',
+  email: 'Email',
+  image: 'Image / QR',
 }
 
 function scoreColorClass(score) {
@@ -294,7 +304,7 @@ export default function MyReportsPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] font-semibold uppercase text-slate-200">
                       <Icon className="h-3 w-3 text-cyan-400" />
-                      {item.channel}
+                      {CHANNEL_LABELS[item.channel] || item.channel}
                     </span>
                     <span
                       className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${

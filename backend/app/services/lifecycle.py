@@ -8,8 +8,9 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from ..models import Report, ReportChannel, ReportStatus, ReviewLog, User
-from ..schemas.reports import ReportDetailResponse, ReportSummaryResponse
+from ..schemas.reports import ReportDetailResponse, ReportSummaryResponse, UrlIntelResponse
 from ..schemas.whois import WhoisResponse
+from .url_intel import reconstruct_url_intel_from_features
 from .whois_service import get_cached_whois
 
 # Transitions analysts can trigger via PATCH /reports/{id}/status.
@@ -69,14 +70,34 @@ def build_report_detail_response(
     db: Session,
     report: Report,
     whois_resp: WhoisResponse | None = None,
+    url_intel: UrlIntelResponse | None = None,
 ) -> ReportDetailResponse:
-    """Serialize a Report with risk_features, review_logs, and cached WHOIS enrichment."""
+    """Serialize a Report with risk_features, review_logs, cached WHOIS, and URL intel."""
+    resolved_url_intel = url_intel
+    if resolved_url_intel is None and report.channel in (ReportChannel.URL, ReportChannel.IMAGE):
+        resolved_url_intel = reconstruct_url_intel_from_features(
+            report.content,
+            report.risk_features,
+            is_image_channel=(report.channel == ReportChannel.IMAGE),
+        )
+
     resolved_whois = whois_resp
     if resolved_whois is None and report.channel == ReportChannel.URL:
-        resolved_whois = get_cached_whois(db, report.content)
+        whois_target = (
+            resolved_url_intel.final_url
+            if (
+                resolved_url_intel is not None
+                and resolved_url_intel.final_url
+                and resolved_url_intel.trace_status != "blocked_private_ip"
+            )
+            else report.content
+        )
+        resolved_whois = get_cached_whois(db, whois_target)
+
     summary = ReportSummaryResponse.model_validate(report)
     return ReportDetailResponse(
         **summary.model_dump(),
         whois=resolved_whois,
+        url_intel=resolved_url_intel,
         review_logs=report.review_logs,
     )

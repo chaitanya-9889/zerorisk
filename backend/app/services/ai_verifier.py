@@ -1,7 +1,8 @@
-"""Resilient Layer 2 semantic scam verifier powered by the Gemini REST API."""
+"""Resilient Layer 2 semantic scam and multimodal image/QR verifier powered by Gemini REST."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from ..schemas.whois import WhoisResponse
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 AI_TIMEOUT_SECONDS = 6.0
+IMAGE_AI_TIMEOUT_SECONDS = 10.0
 
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
@@ -49,11 +51,45 @@ Return strictly valid JSON matching this schema:
 Include 2 to 4 signals, each with impact_score strictly in [-1.0, +1.0]."""
 
 
+IMAGE_SYSTEM_PROMPT = """You are ZeroRisk's multimodal scam & QR code analyst evaluating screenshots (WhatsApp, SMS, email, fake payment/UPI receipts, bank alerts) and QR code images.
+
+Instructions:
+1. Prefer any provided deterministic local QR decoder results as ground truth for QR contents (do NOT invent or guess QR characters from pixels). Extract any additional visible screenshot text concisely (max 500 characters) and include decoded or visible URLs / upi:// URIs in extracted_urls.
+2. Apply these universal, brand-agnostic QR & payment-intent rules (never rely on hardcoded personal names or allowlists):
+   * Standard Benign Payment QR (Low Risk, 0-25): A normal personal or merchant UPI QR (upi://pay?pa=...&pn=... with an ordinary payee name/VPA, no deceptive note, no phishing URL, and no deceptive "scan to receive money" framing in the screenshot or user context note) is NOT a scam—even if cropped with no surrounding app UI text. Score it Low Risk (0-25) with a neutral verification note (e.g., "Standard UPI payment QR; confirm recipient identity in your UPI app before paying.").
+   * Unreadable / Cropped QR Without Scam Framing (Low-to-Moderate Caution, 15-35 — NEVER High Risk): If an image contains only a QR code that could not be decoded locally and has no coercive or deceptive text or context note, do NOT invent or hallucinate a scam verdict.
+   * Genuine QR / Payment Scams (High Risk, 70-100): Flag High Risk ONLY when at least one actionable deceptive or malicious signal is present:
+     1) Receive-Money / Refund Trap: Screenshot text or user context note tells the victim to scan a QR to RECEIVE money, a refund, cashback, prize, or buyer payment, while the QR is a upi://pay payment link (UPI QR codes only debit/send money, never receive).
+     2) Impersonation / Coercive Payee or Pre-filled Trap: Decoded payee_name (pn), VPA (pa), or note (tn) impersonates a bank, government office, KYC/support desk, or police/challan authority, or forces an unexpected pre-filled amount (am) under urgency or threats.
+     3) Malicious / Phishing URL in QR: Decoded QR points to an http(s):// phishing, lookalike, shortened, or .apk download link.
+     4) Fake Receipt / Phishing Screenshot: Doctored payment confirmation screenshot or coercive WhatsApp/SMS/email social-engineering chat.
+3. Classify the image into a concise snake_case image_type such as: whatsapp_screenshot, sms_screenshot, email_screenshot, upi_receipt, qr_code, payment_lure, or general_screenshot.
+4. Return 2 to 5 explainable signals with impact_score strictly between -1.0 (safe/benign cue) and +1.0 (scam/phishing indicator).
+
+Return strictly valid JSON matching the schema."""
+
+
+class GeminiServiceUnavailableError(RuntimeError):
+    """Raised when the multimodal Gemini image/QR verifier is unavailable or returns invalid output."""
+
+
 @dataclass(frozen=True)
 class AIVerificationResult:
     """Validated Layer 2 semantic verification verdict and explainable signals."""
 
     risk_score: int
+    verdict_summary: str
+    signals: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class ImageVerificationResult:
+    """Validated multimodal Gemini analysis for uploaded screenshots and QR codes."""
+
+    risk_score: int
+    image_type: str
+    extracted_text: str
+    extracted_urls: list[str]
     verdict_summary: str
     signals: list[dict[str, Any]]
 
@@ -71,6 +107,7 @@ def _build_user_prompt(
     layer1_score: int | None = None,
     layer1_features: list[dict[str, Any]] | None = None,
     whois_resp: WhoisResponse | None = None,
+    url_intel: Any | None = None,
 ) -> str:
     # Avoid anchoring Gemini to noisy Layer 1 TF-IDF scores on SMS/email channels.
     if channel == "url":
@@ -89,11 +126,21 @@ def _build_user_prompt(
             if layer1_score is not None
             else ""
         )
+        intel_line = ""
+        if url_intel is not None:
+            intel_line = (
+                f"URL redirect/spoofing intel: final_url={getattr(url_intel, 'final_url', '')}, "
+                f"redirects={getattr(url_intel, 'redirect_count', 0)}, "
+                f"trace_status={getattr(url_intel, 'trace_status', 'ok')}, "
+                f"decoded_domain={getattr(url_intel, 'decoded_domain', None)}, "
+                f"lookalike_brands={getattr(url_intel, 'lookalike_brands', [])}\n"
+            )
         return (
             f"Channel: url\n"
             f"{score_line}"
             f"Layer 1 URL signals: {', '.join(top_reasons) or 'none'}\n"
             f"WHOIS enrichment: {whois_summary}\n"
+            f"{intel_line}"
             f"Submitted URL:\n\"\"\"\n{content[:4000]}\n\"\"\""
         )
 
@@ -116,7 +163,7 @@ def _strip_markdown_fences(raw_text: str) -> str:
     return cleaned
 
 
-def _parse_gemini_payload(data: dict[str, Any]) -> AIVerificationResult | None:
+def _extract_candidate_json(data: dict[str, Any]) -> dict[str, Any] | None:
     candidates = data.get("candidates")
     if not isinstance(candidates, list) or not candidates:
         return None
@@ -130,24 +177,15 @@ def _parse_gemini_payload(data: dict[str, Any]) -> AIVerificationResult | None:
         return None
 
     parsed = json.loads(_strip_markdown_fences(raw_text))
-    if not isinstance(parsed, dict):
-        return None
+    return parsed if isinstance(parsed, dict) else None
 
-    raw_score = parsed.get("risk_score")
-    if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
-        return None
-    risk_score = max(0, min(100, int(round(float(raw_score)))))
 
-    verdict_summary = str(parsed.get("verdict_summary") or "").strip()
-    if not verdict_summary:
-        return None
-
-    raw_signals = parsed.get("signals")
+def _clean_gemini_signals(raw_signals: Any, max_signals: int = 4) -> list[dict[str, Any]] | None:
     if not isinstance(raw_signals, list) or not raw_signals:
         return None
 
     cleaned_signals: list[dict[str, Any]] = []
-    for item in raw_signals[:4]:
+    for item in raw_signals[:max_signals]:
         if not isinstance(item, dict):
             continue
         feat_name = str(item.get("feature_name") or "").strip()
@@ -168,11 +206,67 @@ def _parse_gemini_payload(data: dict[str, Any]) -> AIVerificationResult | None:
             }
         )
 
-    if len(cleaned_signals) < 2:
+    return cleaned_signals if len(cleaned_signals) >= 2 else None
+
+
+def _parse_gemini_payload(data: dict[str, Any]) -> AIVerificationResult | None:
+    parsed = _extract_candidate_json(data)
+    if parsed is None:
+        return None
+
+    raw_score = parsed.get("risk_score")
+    if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+        return None
+    risk_score = max(0, min(100, int(round(float(raw_score)))))
+
+    verdict_summary = str(parsed.get("verdict_summary") or "").strip()
+    if not verdict_summary:
+        return None
+
+    cleaned_signals = _clean_gemini_signals(parsed.get("signals"), max_signals=4)
+    if cleaned_signals is None:
         return None
 
     return AIVerificationResult(
         risk_score=risk_score,
+        verdict_summary=verdict_summary,
+        signals=cleaned_signals,
+    )
+
+
+def _parse_gemini_image_payload(data: dict[str, Any]) -> ImageVerificationResult | None:
+    parsed = _extract_candidate_json(data)
+    if parsed is None:
+        return None
+
+    raw_score = parsed.get("risk_score")
+    if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+        return None
+    risk_score = max(0, min(100, int(round(float(raw_score)))))
+
+    image_type = str(parsed.get("image_type") or "").strip()[:60] or "screenshot"
+    extracted_text = str(parsed.get("extracted_text") or "").strip()[:500]
+    verdict_summary = str(parsed.get("verdict_summary") or "").strip()
+    if not verdict_summary:
+        return None
+
+    raw_urls = parsed.get("extracted_urls")
+    extracted_urls: list[str] = []
+    if isinstance(raw_urls, list):
+        for entry in raw_urls[:10]:
+            cleaned_url = str(entry or "").strip()
+            if cleaned_url and cleaned_url not in extracted_urls:
+                extracted_urls.append(cleaned_url[:500])
+
+    cleaned_signals = _clean_gemini_signals(parsed.get("signals"), max_signals=5)
+    if cleaned_signals is None:
+        return None
+
+    return ImageVerificationResult(
+        risk_score=risk_score,
+        image_type=image_type,
+        extracted_text=extracted_text,
+        extracted_urls=extracted_urls,
         verdict_summary=verdict_summary,
         signals=cleaned_signals,
     )
@@ -185,6 +279,7 @@ def verify_with_gemini(
     layer1_features: list[dict[str, Any]] | None = None,
     whois_resp: WhoisResponse | None = None,
     timeout_seconds: float = AI_TIMEOUT_SECONDS,
+    url_intel: Any | None = None,
 ) -> AIVerificationResult | None:
     """Call Gemini REST API with a 6s timeout; return None gracefully on any error."""
     api_key, model = _get_gemini_config()
@@ -209,6 +304,7 @@ def verify_with_gemini(
                             layer1_score=layer1_score,
                             layer1_features=layer1_features,
                             whois_resp=whois_resp,
+                            url_intel=url_intel,
                         )
                     }
                 ],
@@ -257,3 +353,155 @@ def verify_with_gemini(
         return result
     except (httpx.HTTPError, ValueError, TypeError, KeyError, json.JSONDecodeError, Exception):
         return None
+
+
+def _format_decoded_qrs_for_prompt(decoded_qrs: list[dict[str, Any]] | None) -> str:
+    """Format deterministic zxing-cpp QR payloads cleanly for Gemini multimodal context."""
+    if not decoded_qrs:
+        return (
+            "Deterministic local QR decoder results: "
+            "No QR or barcode payload could be decoded locally from this image.\n"
+        )
+
+    lines = ["Deterministic local QR decoder results (ground truth):"]
+    for item in decoded_qrs[:5]:
+        qr_type = item.get("type", "text")
+        fmt = item.get("format", "QRCode")
+        if qr_type == "upi":
+            lines.append(
+                f"- QR ({fmt}, type=upi): raw={item.get('text')}, "
+                f"vpa={item.get('vpa')}, payee_name={item.get('payee_name')}, "
+                f"amount={item.get('amount')}, note={item.get('note')}, "
+                f"merchant_code={item.get('merchant_code')}, mode={item.get('mode')}"
+            )
+        else:
+            lines.append(f"- QR ({fmt}, type={qr_type}): {item.get('text')}")
+    return "\n".join(lines) + "\n"
+
+
+def verify_image_with_gemini(
+    image_bytes: bytes,
+    mime_type: str,
+    context_note: str | None = None,
+    decoded_qrs: list[dict[str, Any]] | None = None,
+    timeout_seconds: float = IMAGE_AI_TIMEOUT_SECONDS,
+) -> ImageVerificationResult:
+    """Analyze a screenshot or QR code with Gemini multimodal REST API (10s timeout)."""
+    api_key, model = _get_gemini_config()
+    if not api_key:
+        raise GeminiServiceUnavailableError(
+            "Multimodal image scanning is unavailable because GEMINI_API_KEY is not configured."
+        )
+
+    b64_payload = base64.b64encode(image_bytes).decode("ascii")
+    note_line = (
+        f"User context note: {context_note.strip()[:500]}\n"
+        if context_note and context_note.strip()
+        else ""
+    )
+    qr_context = _format_decoded_qrs_for_prompt(decoded_qrs)
+    instruction_text = (
+        f"{qr_context}"
+        f"{note_line}"
+        "Evaluate this uploaded screenshot or QR code image using the decoded QR data above (if any) "
+        "and visible visual/textual context. Distinguish standard payment QRs from receive-money/refund "
+        "traps, impersonation, phishing URLs, or fake receipts. Return strictly valid JSON."
+    )
+
+    endpoint = f"{GEMINI_API_BASE}/{model}:generateContent"
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+    request_body = {
+        "systemInstruction": {"parts": [{"text": IMAGE_SYSTEM_PROMPT}]},
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "inline_data": {
+                            "mime_type": mime_type,
+                            "data": b64_payload,
+                        }
+                    },
+                    {"text": instruction_text},
+                ],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {
+                    "risk_score": {"type": "INTEGER"},
+                    "image_type": {"type": "STRING"},
+                    "extracted_text": {"type": "STRING"},
+                    "extracted_urls": {
+                        "type": "ARRAY",
+                        "items": {"type": "STRING"},
+                    },
+                    "verdict_summary": {"type": "STRING"},
+                    "signals": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "feature_name": {"type": "STRING"},
+                                "feature_value": {"type": "STRING"},
+                                "impact_score": {"type": "NUMBER"},
+                                "description": {"type": "STRING"},
+                            },
+                            "required": [
+                                "feature_name",
+                                "feature_value",
+                                "impact_score",
+                                "description",
+                            ],
+                        },
+                    },
+                },
+                "required": [
+                    "risk_score",
+                    "image_type",
+                    "extracted_text",
+                    "extracted_urls",
+                    "verdict_summary",
+                    "signals",
+                ],
+            },
+        },
+    }
+
+    try:
+        with httpx.Client(timeout=timeout_seconds) as client:
+            response = client.post(endpoint, headers=headers, json=request_body)
+        if response.status_code == 429:
+            raise GeminiServiceUnavailableError(
+                "Gemini multimodal verifier is rate-limited right now. Please retry in a moment."
+            )
+        if response.status_code != 200:
+            raise GeminiServiceUnavailableError(
+                "Multimodal image verification service returned an error. Please try again shortly."
+            )
+        parsed = _parse_gemini_image_payload(response.json())
+        if parsed is None:
+            raise GeminiServiceUnavailableError(
+                "Multimodal image verification returned an unexpected format. Please try again."
+            )
+        print(
+            f"AI Image Verifier: used {model} ({parsed.image_type}) -> score={parsed.risk_score}",
+            flush=True,
+        )
+        return parsed
+    except GeminiServiceUnavailableError:
+        raise
+    except httpx.TimeoutException as exc:
+        raise GeminiServiceUnavailableError(
+            "Multimodal image verification timed out. Please try a smaller or clearer image."
+        ) from exc
+    except (httpx.HTTPError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+        raise GeminiServiceUnavailableError(
+            "Multimodal image verification is temporarily unavailable. Please try again."
+        ) from exc

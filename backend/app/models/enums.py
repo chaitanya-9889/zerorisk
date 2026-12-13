@@ -19,6 +19,7 @@ class ReportChannel(str, PyEnum):
     URL = "url"
     SMS = "sms"
     EMAIL = "email"
+    IMAGE = "image"
 
 
 class ReportStatus(str, PyEnum):
