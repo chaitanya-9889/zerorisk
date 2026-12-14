@@ -78,16 +78,10 @@ export default function Navbar() {
             )}
 
             {isAuthenticated && isAdmin && (
-              <span
-                title="Admin Analytics launches in Weeks 11-12"
-                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-400/60"
-              >
-                <BarChart3 className="h-3.5 w-3.5" />
+              <NavLink to="/admin" className={navLinkClass}>
+                <BarChart3 className="h-4 w-4" />
                 <span>Admin Analytics</span>
-                <span className="rounded bg-rose-500/10 px-1.5 py-0.5 text-[10px] text-rose-300/70">
-                  Next Sprint
-                </span>
-              </span>
+              </NavLink>
             )}
           </nav>
         </div>

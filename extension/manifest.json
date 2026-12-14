@@ -1,13 +1,34 @@
 {
   "manifest_version": 3,
-  "name": "ZeroRisk",
-  "version": "0.1.0",
-  "description": "Explainable multi-channel phishing and scam risk scanner",
+  "name": "ZeroRisk Shield — Explainable Scam & Phishing Detector",
+  "version": "1.0.0",
+  "description": "Explainable phishing, UPI scam, and URL risk detector for active tabs, right-clicked links, and highlighted messages.",
   "permissions": [
     "activeTab",
-    "storage"
+    "contextMenus",
+    "storage",
+    "scripting"
   ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*",
+    "https://*.onrender.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
-    "default_title": "ZeroRisk"
+    "default_title": "ZeroRisk Shield",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
   }
 }

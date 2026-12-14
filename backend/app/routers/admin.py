@@ -10,14 +10,60 @@ from sqlalchemy.orm import Session
 
 from ..core.security import require_roles
 from ..database import get_db
-from ..models import Report, ReportChannel, ReportStatus, UserRole
-from ..schemas.admin import AdminAnalyticsResponse, DailyTrendPoint
+from ..models import Report, ReportChannel, ReportStatus, RiskFeature, UserRole
+from ..schemas.admin import (
+    AdminAnalyticsResponse,
+    DailyTrendPoint,
+    TrendingVectorPoint,
+    VerdictBreakdownPoint,
+)
+from ..services.clustering import attach_wave_clusters, load_wave_corpus, summarize_top_waves
 
 router = APIRouter(
     prefix="/admin",
     tags=["Admin"],
     dependencies=[Depends(require_roles(UserRole.ADMIN))],
 )
+
+VECTOR_LABELS: dict[str, str] = {
+    "url_brand_lookalike": "Brand Lookalike",
+    "lookalike_brand": "Brand Lookalike",
+    "url_punycode_homograph": "Punycode Homograph",
+    "punycode_domain": "Punycode Homograph",
+    "is_suspicious_tld": "Suspicious TLD",
+    "suspicious_tld": "Suspicious TLD",
+    "url_redirect_chain": "Redirect Chain",
+    "url_shortener": "URL Shortener",
+    "url_ssrf_blocked": "SSRF / Private Target",
+    "whois_domain_age": "New Domain (<30 Days)",
+    "whois_status": "WHOIS Unavailable / Privacy",
+    "phishing_keyword_count": "Phishing Keywords",
+    "has_urgency_or_threat": "Urgency / Threat Lure",
+    "upi_receive_money_trap": "UPI Receive-Money Trap",
+    "is_ip_host": "Raw IP Host",
+    "hyphen_count": "Hyphen-Stuffed Domain",
+    "subdomain_count": "Deep Subdomain Nesting",
+    "url_length": "Long / Obfuscated URL",
+    "has_url": "Embedded Link",
+    "has_phone_number": "Callback Phone Lure",
+    "has_currency_or_amount": "Financial / Amount Lure",
+}
+
+VERDICT_STATUS_ORDER: tuple[ReportStatus, ...] = (
+    ReportStatus.CONFIRMED,
+    ReportStatus.FALSE_POSITIVE,
+    ReportStatus.UNDER_REVIEW,
+    ReportStatus.AUTO_SCORED,
+    ReportStatus.SUBMITTED,
+)
+
+
+def _humanize_vector_name(name: str) -> str:
+    if name in VECTOR_LABELS:
+        return VECTOR_LABELS[name]
+    if name.startswith("term:"):
+        return f"Keyword: '{name[5:]}'"
+    return name.replace("_", " ").strip().title() or name
 
 
 @router.get("/analytics", response_model=AdminAnalyticsResponse)
@@ -27,14 +73,18 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
     avg_risk = db.scalar(select(func.avg(Report.risk_score)))
     average_risk_score = round(float(avg_risk), 2) if avg_risk is not None else 0.0
 
-    counts_by_status: dict[str, int] = {status.value: 0 for status in ReportStatus}
+    high_risk_count = int(
+        db.scalar(select(func.count(Report.id)).where(Report.risk_score >= 70.0)) or 0
+    )
+
+    counts_by_status: dict[str, int] = {st.value: 0 for st in ReportStatus}
     for row_status, count in db.execute(
         select(Report.status, func.count(Report.id)).group_by(Report.status)
     ):
         key = row_status.value if isinstance(row_status, ReportStatus) else str(row_status)
         counts_by_status[key] = int(count)
 
-    counts_by_channel: dict[str, int] = {channel.value: 0 for channel in ReportChannel}
+    counts_by_channel: dict[str, int] = {ch.value: 0 for ch in ReportChannel}
     for row_channel, count in db.execute(
         select(Report.channel, func.count(Report.id)).group_by(Report.channel)
     ):
@@ -43,10 +93,48 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
 
     confirmed_count = counts_by_status.get(ReportStatus.CONFIRMED.value, 0)
     false_positive_count = counts_by_status.get(ReportStatus.FALSE_POSITIVE.value, 0)
-    reviewed_total = confirmed_count + false_positive_count
-    false_positive_rate = (
-        round(false_positive_count / reviewed_total, 4) if reviewed_total > 0 else 0.0
+    reviewed_count = confirmed_count + false_positive_count
+    pending_review_count = counts_by_status.get(ReportStatus.AUTO_SCORED.value, 0) + counts_by_status.get(
+        ReportStatus.UNDER_REVIEW.value, 0
     )
+    false_positive_rate = (
+        round(false_positive_count / reviewed_count, 4) if reviewed_count > 0 else 0.0
+    )
+
+    verdict_breakdown: list[VerdictBreakdownPoint] = []
+    for st in VERDICT_STATUS_ORDER:
+        cnt = counts_by_status.get(st.value, 0)
+        pct = round((cnt / total_reports) * 100.0, 1) if total_reports > 0 else 0.0
+        verdict_breakdown.append(VerdictBreakdownPoint(status=st.value, count=cnt, percentage=pct))
+
+    vector_rows = db.execute(
+        select(
+            RiskFeature.feature_name,
+            func.count(RiskFeature.id).label("cnt"),
+            func.avg(RiskFeature.impact_score).label("avg_imp"),
+        )
+        .where(
+            RiskFeature.impact_score > 0.0,
+            RiskFeature.feature_name != "ai_semantic_verdict",
+        )
+        .group_by(RiskFeature.feature_name)
+        .order_by(func.count(RiskFeature.id).desc(), func.avg(RiskFeature.impact_score).desc())
+        .limit(8)
+    ).all()
+
+    trending_vectors = [
+        TrendingVectorPoint(
+            vector_name=str(row.feature_name),
+            label=_humanize_vector_name(str(row.feature_name)),
+            count=int(row.cnt or 0),
+            avg_impact=round(float(row.avg_imp or 0.0), 4),
+        )
+        for row in vector_rows
+    ]
+
+    wave_corpus = load_wave_corpus(db, confirmed_only=False)
+    wave_clusters = attach_wave_clusters(wave_corpus, wave_corpus)
+    top_waves = summarize_top_waves(wave_clusters, limit=5)
 
     today = datetime.now(timezone.utc).date()
     start_date = today - timedelta(days=13)
@@ -100,4 +188,10 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
         false_positive_count=false_positive_count,
         false_positive_rate=false_positive_rate,
         daily_trend=daily_trend,
+        reviewed_count=reviewed_count,
+        pending_review_count=pending_review_count,
+        high_risk_count=high_risk_count,
+        verdict_breakdown=verdict_breakdown,
+        trending_vectors=trending_vectors,
+        top_waves=top_waves,
     )

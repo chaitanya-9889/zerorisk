@@ -20,6 +20,7 @@ from ..core.security import get_current_user  # noqa: E402
 from ..database import get_db  # noqa: E402
 from ..models import Report, ReportChannel, ReportStatus, RiskFeature, User, UserRole  # noqa: E402
 from ..schemas.reports import (  # noqa: E402
+    QuickScanResponse,
     ReportDetailResponse,
     ReportListResponse,
     ReportSubmitRequest,
@@ -202,6 +203,121 @@ def _build_whois_feature(whois_resp: WhoisResponse | None) -> RiskFeature | None
     return None
 
 
+def _run_text_or_url_pipeline(
+    db: Session,
+    channel: ReportChannel,
+    content: str,
+) -> tuple[float, list[RiskFeature], WhoisResponse | None, UrlIntelResult | None]:
+    """Run Layer 1 ML, URL redirect/spoofing intel, cached WHOIS, and optional Layer 2 Gemini."""
+    url_intel_result: UrlIntelResult | None = None
+    url_intel_features: list[dict] = []
+
+    if channel == ReportChannel.URL:
+        layer1_score, layer1_features, url_intel_result = _analyze_url_with_redirects(content)
+        url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        whois_target = (
+            url_intel_result.final_url
+            if (
+                url_intel_result.final_url
+                and url_intel_result.final_url != url_intel_result.original_url
+                and url_intel_result.trace_status != "blocked_private_ip"
+            )
+            else content
+        )
+        if (
+            url_intel_result.trace_status == "blocked_private_ip"
+            and url_intel_result.final_url == url_intel_result.original_url
+        ):
+            whois_resp = None
+        else:
+            try:
+                whois_resp = lookup_whois(db, whois_target)
+            except ValueError:
+                whois_resp = None
+    else:
+        prediction = predict_text(content)
+        layer1_score = int(prediction["risk_score"])
+        layer1_features = list(prediction["top_features"])
+        whois_resp = None
+
+    ai_result: AIVerificationResult | None = None
+    if _should_invoke_layer2(channel, layer1_score):
+        if channel == ReportChannel.URL:
+            ai_result = verify_with_gemini(
+                channel=channel.value,
+                content=content,
+                layer1_score=layer1_score,
+                layer1_features=layer1_features,
+                whois_resp=whois_resp,
+                url_intel=url_intel_result,
+            )
+        else:
+            ai_result = verify_with_gemini(
+                channel=channel.value,
+                content=content,
+            )
+
+    whois_feature = _build_whois_feature(whois_resp) if channel == ReportChannel.URL else None
+    features = _build_report_features(
+        report_id=0,
+        layer1_features=layer1_features,
+        ai_result=ai_result,
+        whois_feature=whois_feature,
+        url_intel_features=url_intel_features,
+    )
+
+    final_score = _compute_hybrid_score(layer1_score, ai_result)
+    if url_intel_result is not None:
+        final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
+
+    return final_score, features, whois_resp, url_intel_result
+
+
+def _compute_risk_level(risk_score: float) -> str:
+    if risk_score >= 70.0:
+        return "High"
+    if risk_score >= 30.0:
+        return "Medium"
+    return "Low"
+
+
+@router.post("/quick-scan", response_model=QuickScanResponse)
+def quick_scan_report(
+    payload: ReportSubmitRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> QuickScanResponse:
+    """Stateless URL/SMS/email risk evaluation for the Chrome Extension (no Neon report insert)."""
+    final_score, features, whois_resp, url_intel_result = _run_text_or_url_pipeline(
+        db=db,
+        channel=payload.channel,
+        content=payload.content,
+    )
+    ordered_features = sorted(features, key=lambda item: float(item.impact_score), reverse=True)
+    serialized_features = [
+        RiskFeatureResponse(
+            id=idx,
+            feature_name=feat.feature_name,
+            feature_value=feat.feature_value,
+            impact_score=float(feat.impact_score),
+            description=feat.description,
+        )
+        for idx, feat in enumerate(ordered_features, start=1)
+    ]
+    url_intel_resp: UrlIntelResponse | None = (
+        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
+    )
+    return QuickScanResponse(
+        channel=payload.channel,
+        content=payload.content,
+        risk_score=final_score,
+        risk_level=_compute_risk_level(final_score),
+        risk_features=serialized_features,
+        whois=whois_resp,
+        url_intel=url_intel_resp,
+    )
+
+
 @router.post("/submit", response_model=ReportDetailResponse, status_code=status.HTTP_201_CREATED)
 def submit_report(
     payload: ReportSubmitRequest,
@@ -218,64 +334,15 @@ def submit_report(
     db.add(report)
     db.flush()
 
-    url_intel_result: UrlIntelResult | None = None
-    url_intel_features: list[dict] = []
-
-    if payload.channel == ReportChannel.URL:
-        layer1_score, layer1_features, url_intel_result = _analyze_url_with_redirects(payload.content)
-        url_intel_features = build_url_intel_feature_dicts(url_intel_result)
-        whois_target = (
-            url_intel_result.final_url
-            if (
-                url_intel_result.final_url
-                and url_intel_result.final_url != url_intel_result.original_url
-                and url_intel_result.trace_status != "blocked_private_ip"
-            )
-            else payload.content
-        )
-        if url_intel_result.trace_status == "blocked_private_ip" and url_intel_result.final_url == url_intel_result.original_url:
-            whois_resp = None
-        else:
-            try:
-                whois_resp = lookup_whois(db, whois_target)
-            except ValueError:
-                whois_resp = None
-    else:
-        prediction = predict_text(payload.content)
-        layer1_score = int(prediction["risk_score"])
-        layer1_features = list(prediction["top_features"])
-        whois_resp = None
-
-    ai_result: AIVerificationResult | None = None
-    if _should_invoke_layer2(payload.channel, layer1_score):
-        if payload.channel == ReportChannel.URL:
-            ai_result = verify_with_gemini(
-                channel=payload.channel.value,
-                content=payload.content,
-                layer1_score=layer1_score,
-                layer1_features=layer1_features,
-                whois_resp=whois_resp,
-                url_intel=url_intel_result,
-            )
-        else:
-            ai_result = verify_with_gemini(
-                channel=payload.channel.value,
-                content=payload.content,
-            )
-
-    whois_feature = _build_whois_feature(whois_resp) if payload.channel == ReportChannel.URL else None
-    features = _build_report_features(
-        report_id=report.id,
-        layer1_features=layer1_features,
-        ai_result=ai_result,
-        whois_feature=whois_feature,
-        url_intel_features=url_intel_features,
+    final_score, features, whois_resp, url_intel_result = _run_text_or_url_pipeline(
+        db=db,
+        channel=payload.channel,
+        content=payload.content,
     )
+    for feat in features:
+        feat.report_id = report.id
 
     db.add_all(features)
-    final_score = _compute_hybrid_score(layer1_score, ai_result)
-    if url_intel_result is not None:
-        final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
     report.risk_score = final_score
     report.status = ReportStatus.AUTO_SCORED
     report.updated_at = datetime.now(timezone.utc)

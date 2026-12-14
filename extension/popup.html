@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZeroRisk Shield</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Top Bar -->
+      <header class="header">
+        <div class="brand">
+          <img src="icons/icon48.png" alt="ZeroRisk" class="brand-icon" />
+          <div>
+            <div class="brand-title">ZeroRisk Shield</div>
+            <div class="brand-sub">Explainable Threat Scanner</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="settings-toggle-btn" type="button" class="icon-btn" title="Server Settings">
+            ⚙
+          </button>
+          <button id="logout-btn" type="button" class="text-btn hidden">Logout</button>
+        </div>
+      </header>
+
+      <!-- Collapsible Server Settings -->
+      <section id="settings-panel" class="panel hidden">
+        <div class="panel-title">Server Settings</div>
+        <label class="field-label" for="api-url-input">FastAPI Backend URL</label>
+        <input id="api-url-input" type="url" class="input" placeholder="http://127.0.0.1:8000" />
+        <label class="field-label" for="portal-url-input">Web Portal URL</label>
+        <input id="portal-url-input" type="url" class="input" placeholder="http://localhost:5173" />
+        <div class="row-gap">
+          <button id="save-settings-btn" type="button" class="btn btn-secondary">
+            Save Settings
+          </button>
+        </div>
+        <div id="settings-msg" class="status-text hidden"></div>
+      </section>
+
+      <!-- Unauthenticated Login View -->
+      <section id="auth-view" class="panel hidden">
+        <div class="panel-title">Sign In to ZeroRisk</div>
+        <p class="muted">Use your ZeroRisk portal account to run tab &amp; right-click scans.</p>
+        <form id="login-form" class="stack">
+          <div>
+            <label class="field-label" for="login-email">Email</label>
+            <input
+              id="login-email"
+              type="email"
+              class="input"
+              required
+              placeholder="analyst@example.com"
+            />
+          </div>
+          <div>
+            <label class="field-label" for="login-password">Password</label>
+            <input
+              id="login-password"
+              type="password"
+              class="input"
+              required
+              placeholder="Enter password"
+            />
+          </div>
+          <div id="auth-error" class="alert-error hidden"></div>
+          <button id="login-submit-btn" type="submit" class="btn btn-primary">Sign In</button>
+        </form>
+        <div class="footer-links">
+          <a id="register-link" href="#" class="link">Need an account? Register on Portal</a>
+        </div>
+      </section>
+
+      <!-- Authenticated Scanner View -->
+      <section id="scanner-view" class="stack hidden">
+        <div class="user-bar">
+          <span id="user-email" class="user-email"></span>
+          <span id="user-role" class="pill"></span>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Active Browser Tab</div>
+          <div id="tab-url-display" class="url-box">Reading active tab...</div>
+          <div id="tab-restricted-msg" class="alert-warn hidden"></div>
+          <button id="scan-tab-btn" type="button" class="btn btn-primary">Scan Active Tab</button>
+        </div>
+
+        <div id="scan-error" class="alert-error hidden"></div>
+
+        <!-- Scan Results Panel -->
+        <div id="result-panel" class="panel hidden">
+          <div class="score-row">
+            <div>
+              <div class="muted">Risk Score</div>
+              <div id="result-score" class="score-value">0 / 100</div>
+            </div>
+            <span id="result-level" class="pill">Low Risk</span>
+          </div>
+
+          <div class="meter-track">
+            <div id="result-meter-fill" class="meter-fill"></div>
+          </div>
+
+          <div id="result-badges" class="badge-list"></div>
+
+          <div>
+            <div class="field-label">Top Contributing Signals</div>
+            <ul id="result-flags" class="flags-list"></ul>
+          </div>
+
+          <button id="report-threat-btn" type="button" class="btn btn-danger">
+            Report Threat to ZeroRisk
+          </button>
+          <div id="report-confirmation" class="alert-success hidden"></div>
+        </div>
+
+        <p class="tip-box">
+          Tip: Right-click any link or highlighted message on WhatsApp Web or Gmail and choose
+          <strong>Scan with ZeroRisk</strong> to inspect without leaving the tab.
+        </p>
+      </section>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

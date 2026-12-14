@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
+import AdminAnalyticsPage from './pages/AdminAnalyticsPage'
 import AnalystQueuePage from './pages/AnalystQueuePage'
 import CommunityFeedPage from './pages/CommunityFeedPage'
 import LoginPage from './pages/LoginPage'
@@ -41,6 +42,14 @@ export default function App() {
                 element={
                   <ProtectedRoute allowedRoles={['Analyst', 'Admin']}>
                     <AnalystQueuePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin"
+                element={
+                  <ProtectedRoute allowedRoles={['Admin']}>
+                    <AdminAnalyticsPage />
                   </ProtectedRoute>
                 }
               />

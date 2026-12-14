@@ -122,6 +122,18 @@ class ReportDetailResponse(ReportSummaryResponse):
     review_logs: list[ReviewLogResponse] = []
 
 
+class QuickScanResponse(BaseModel):
+    """Stateless quick-scan risk card returned to the Chrome Extension without Neon report insertion."""
+
+    channel: ReportChannel
+    content: str
+    risk_score: float
+    risk_level: str
+    risk_features: list[RiskFeatureResponse] = []
+    whois: WhoisResponse | None = None
+    url_intel: UrlIntelResponse | None = None
+
+
 class ReportListResponse(BaseModel):
     """Paginated list of reports with optional active scam wave highlights."""
 
