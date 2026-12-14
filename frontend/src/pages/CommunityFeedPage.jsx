@@ -320,6 +320,7 @@ export default function CommunityFeedPage() {
             return (
               <article
                 key={item.id}
+                data-testid="feed-threat-card"
                 className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-lg shadow-black/30"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -393,7 +394,10 @@ export default function CommunityFeedPage() {
                       </button>
                     </div>
                   </div>
-                  <p className="break-all font-mono text-xs leading-relaxed text-slate-200">
+                  <p
+                    data-testid="feed-defanged-text"
+                    className="break-all font-mono text-xs leading-relaxed text-slate-200"
+                  >
                     {visibleText}
                   </p>
                 </div>

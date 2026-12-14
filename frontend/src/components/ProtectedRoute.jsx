@@ -24,7 +24,10 @@ export default function ProtectedRoute({ children, allowedRoles = null }) {
   if (Array.isArray(allowedRoles) && allowedRoles.length > 0 && !allowedRoles.includes(user?.role)) {
     return (
       <div className="mx-auto flex min-h-[60vh] max-w-lg items-center justify-center px-4 py-12">
-        <div className="w-full rounded-2xl border border-rose-500/30 bg-slate-900/80 p-6 text-center shadow-2xl shadow-black/40">
+        <div
+          data-testid="access-denied-card"
+          className="w-full rounded-2xl border border-rose-500/30 bg-slate-900/80 p-6 text-center shadow-2xl shadow-black/40"
+        >
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-400">
             <ShieldAlert className="h-6 w-6" />
           </div>

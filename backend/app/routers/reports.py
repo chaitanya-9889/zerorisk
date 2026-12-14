@@ -103,7 +103,7 @@ def _analyze_url_with_redirects(raw_url: str) -> tuple[int, list[dict], UrlIntel
 
 
 def _build_report_features(
-    report_id: int,
+    report_id: int | None,
     layer1_features: list[dict],
     ai_result: AIVerificationResult | ImageVerificationResult | None,
     whois_feature: RiskFeature | None,
@@ -120,7 +120,6 @@ def _build_report_features(
             verdict_impact = min(-0.1, max(-1.0, raw_verdict_impact))
         rows.append(
             RiskFeature(
-                report_id=report_id,
                 feature_name="ai_semantic_verdict",
                 feature_value=f"Layer 2 ({ai_result.risk_score}/100)",
                 impact_score=verdict_impact,
@@ -131,7 +130,6 @@ def _build_report_features(
             clamped_sig_impact = max(-1.0, min(1.0, round(float(sig["impact_score"]), 4)))
             rows.append(
                 RiskFeature(
-                    report_id=report_id,
                     feature_name=sig["feature_name"][:120],
                     feature_value=sig["feature_value"][:255],
                     impact_score=clamped_sig_impact,
@@ -145,7 +143,6 @@ def _build_report_features(
     for item in (url_intel_features or []):
         rows.append(
             RiskFeature(
-                report_id=report_id,
                 feature_name=str(item["feature_name"])[:120],
                 feature_value=str(item["feature_value"])[:255],
                 impact_score=float(item["impact_score"]),
@@ -156,7 +153,6 @@ def _build_report_features(
     for item in layer1_features[:layer1_cap]:
         rows.append(
             RiskFeature(
-                report_id=report_id,
                 feature_name=str(item["feature_name"])[:120],
                 feature_value=str(item["feature_value"])[:255],
                 impact_score=float(item["impact_score"]),
@@ -165,8 +161,11 @@ def _build_report_features(
         )
 
     if whois_feature is not None:
-        whois_feature.report_id = report_id
         rows.append(whois_feature)
+
+    if report_id is not None:
+        for row in rows:
+            row.report_id = report_id
 
     return rows
 
@@ -259,7 +258,7 @@ def _run_text_or_url_pipeline(
 
     whois_feature = _build_whois_feature(whois_resp) if channel == ReportChannel.URL else None
     features = _build_report_features(
-        report_id=0,
+        report_id=None,
         layer1_features=layer1_features,
         ai_result=ai_result,
         whois_feature=whois_feature,
@@ -318,6 +317,56 @@ def quick_scan_report(
     )
 
 
+def _persist_scored_report(
+    db: Session,
+    *,
+    user_id: int,
+    channel: ReportChannel,
+    content: str,
+    risk_score: float,
+    features: list[RiskFeature],
+    whois_resp: WhoisResponse | None = None,
+    url_intel_result: UrlIntelResult | None = None,
+) -> ReportDetailResponse:
+    """Persist an Auto-scored report and features in one commit without post-commit reloads."""
+    now = datetime.now(timezone.utc)
+    report = Report(
+        user_id=user_id,
+        channel=channel,
+        content=content,
+        risk_score=risk_score,
+        status=ReportStatus.AUTO_SCORED,
+        created_at=now,
+        updated_at=now,
+    )
+    report.risk_features = features
+    db.add(report)
+    # Flush assigns report.id and RiskFeature.id values inside the open transaction.
+    db.flush()
+
+    url_intel_resp: UrlIntelResponse | None = (
+        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
+    )
+    # Serialize before commit so expire_on_commit=True does not trigger post-commit SELECTs.
+    response = ReportDetailResponse(
+        id=report.id,
+        user_id=report.user_id,
+        channel=report.channel,
+        content=report.content,
+        risk_score=report.risk_score,
+        status=report.status,
+        created_at=report.created_at,
+        updated_at=report.updated_at,
+        risk_features=[RiskFeatureResponse.model_validate(feat) for feat in features],
+        wave_cluster=None,
+        whois=whois_resp,
+        url_intel=url_intel_resp,
+        review_logs=[],
+    )
+    db.commit()
+    return response
+
+
 @router.post("/submit", response_model=ReportDetailResponse, status_code=status.HTTP_201_CREATED)
 def submit_report(
     payload: ReportSubmitRequest,
@@ -325,39 +374,22 @@ def submit_report(
     current_user: User = Depends(get_current_user),
 ) -> ReportDetailResponse:
     """Submit a URL, SMS, or email for explainable ML scoring and optional WHOIS/URL-intel enrichment."""
-    report = Report(
-        user_id=current_user.id,
-        channel=payload.channel,
-        content=payload.content,
-        status=ReportStatus.SUBMITTED,
-    )
-    db.add(report)
-    db.flush()
-
+    submitter_id = current_user.id
     final_score, features, whois_resp, url_intel_result = _run_text_or_url_pipeline(
         db=db,
         channel=payload.channel,
         content=payload.content,
     )
-    for feat in features:
-        feat.report_id = report.id
-
-    db.add_all(features)
-    report.risk_score = final_score
-    report.status = ReportStatus.AUTO_SCORED
-    report.updated_at = datetime.now(timezone.utc)
-    db.commit()
-
-    loaded = db.scalar(
-        select(Report)
-        .options(selectinload(Report.risk_features), selectinload(Report.review_logs))
-        .where(Report.id == report.id)
+    return _persist_scored_report(
+        db=db,
+        user_id=submitter_id,
+        channel=payload.channel,
+        content=payload.content,
+        risk_score=final_score,
+        features=features,
+        whois_resp=whois_resp,
+        url_intel_result=url_intel_result,
     )
-    assert loaded is not None
-    url_intel_resp: UrlIntelResponse | None = (
-        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
-    )
-    return build_report_detail_response(db, loaded, whois_resp, url_intel=url_intel_resp)
 
 
 def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
@@ -515,39 +547,24 @@ def submit_image_report(
         decoded_qrs=decoded_qrs,
         merged_urls=merged_urls,
     )
-    report = Report(
-        user_id=current_user.id,
-        channel=ReportChannel.IMAGE,
-        content=summary_text,
-        status=ReportStatus.SUBMITTED,
-    )
-    db.add(report)
-    db.flush()
-
+    submitter_id = current_user.id
     features = _build_report_features(
-        report_id=report.id,
+        report_id=None,
         layer1_features=high_impact_url_ml_features,
         ai_result=ai_result,
         whois_feature=None,
         url_intel_features=url_intel_features,
     )
-    db.add_all(features)
-
-    report.risk_score = final_risk_score
-    report.status = ReportStatus.AUTO_SCORED
-    report.updated_at = datetime.now(timezone.utc)
-    db.commit()
-
-    loaded = db.scalar(
-        select(Report)
-        .options(selectinload(Report.risk_features), selectinload(Report.review_logs))
-        .where(Report.id == report.id)
+    return _persist_scored_report(
+        db=db,
+        user_id=submitter_id,
+        channel=ReportChannel.IMAGE,
+        content=summary_text,
+        risk_score=final_risk_score,
+        features=features,
+        whois_resp=None,
+        url_intel_result=url_intel_result,
     )
-    assert loaded is not None
-    url_intel_resp: UrlIntelResponse | None = (
-        to_url_intel_response(url_intel_result) if url_intel_result is not None else None
-    )
-    return build_report_detail_response(db, loaded, url_intel=url_intel_resp)
 
 
 @router.get("/my", response_model=ReportListResponse)

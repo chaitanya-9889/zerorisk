@@ -145,7 +145,10 @@ export default function RiskCard({ report, onClose }) {
   )
 
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-2xl shadow-black/40 sm:p-6">
+    <div
+      data-testid="risk-card"
+      className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-2xl shadow-black/40 sm:p-6"
+    >
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
         <div className="flex flex-wrap items-center gap-2">
@@ -207,7 +210,10 @@ export default function RiskCard({ report, onClose }) {
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={`text-3xl font-extrabold tracking-tight ${band.textColor}`}>
+              <span
+                data-testid="risk-score-value"
+                className={`text-3xl font-extrabold tracking-tight ${band.textColor}`}
+              >
                 {numericScore}
               </span>
               <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
@@ -217,6 +223,7 @@ export default function RiskCard({ report, onClose }) {
           </div>
 
           <div
+            data-testid="risk-band-label"
             className={`mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${band.pillClass}`}
           >
             <BandIcon className="h-3.5 w-3.5" />
@@ -274,7 +281,10 @@ export default function RiskCard({ report, onClose }) {
           </div>
 
           {showUrlIntelPanel && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+            <div
+              data-testid="url-intel-panel"
+              className="rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <GitBranch className="h-4 w-4 text-cyan-400" />
@@ -404,7 +414,10 @@ export default function RiskCard({ report, onClose }) {
           )}
 
           {report.channel === 'url' && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4">
+            <div
+              data-testid="whois-panel"
+              className="rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Globe className="h-4 w-4 text-cyan-400" />
@@ -492,7 +505,7 @@ export default function RiskCard({ report, onClose }) {
             No individual feature contributions were recorded for this report.
           </p>
         ) : (
-          <div className="mt-3 space-y-2.5">
+          <div data-testid="risk-features-list" className="mt-3 space-y-2.5">
             {features.map((feature) => {
               const impact = Number(feature.impact_score || 0)
               const isRiskDriver = impact > 0

@@ -68,29 +68,55 @@ def _humanize_vector_name(name: str) -> str:
 
 @router.get("/analytics", response_model=AdminAnalyticsResponse)
 def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse:
-    """Compute real-time SQL aggregations for the Admin analytics dashboard."""
-    total_reports = int(db.scalar(select(func.count(Report.id))) or 0)
-    avg_risk = db.scalar(select(func.avg(Report.risk_score)))
-    average_risk_score = round(float(avg_risk), 2) if avg_risk is not None else 0.0
+    """Compute real-time SQL aggregations for the Admin analytics dashboard (<= 3 queries)."""
+    day_col = func.date(Report.created_at)
+    report_agg_rows = db.execute(
+        select(
+            Report.status.label("status"),
+            Report.channel.label("channel"),
+            day_col.label("day"),
+            func.count(Report.id).label("cnt"),
+            func.count(Report.risk_score).label("scored_cnt"),
+            func.coalesce(func.sum(Report.risk_score), 0.0).label("risk_sum"),
+            func.sum(case((Report.risk_score >= 70.0, 1), else_=0)).label("high_cnt"),
+        ).group_by(Report.status, Report.channel, day_col)
+    ).all()
 
-    high_risk_count = int(
-        db.scalar(select(func.count(Report.id)).where(Report.risk_score >= 70.0)) or 0
-    )
-
+    total_reports = 0
+    total_scored_count = 0
+    total_risk_sum = 0.0
+    high_risk_count = 0
     counts_by_status: dict[str, int] = {st.value: 0 for st in ReportStatus}
-    for row_status, count in db.execute(
-        select(Report.status, func.count(Report.id)).group_by(Report.status)
-    ):
-        key = row_status.value if isinstance(row_status, ReportStatus) else str(row_status)
-        counts_by_status[key] = int(count)
-
     counts_by_channel: dict[str, int] = {ch.value: 0 for ch in ReportChannel}
-    for row_channel, count in db.execute(
-        select(Report.channel, func.count(Report.id)).group_by(Report.channel)
-    ):
-        key = row_channel.value if isinstance(row_channel, ReportChannel) else str(row_channel)
-        counts_by_channel[key] = int(count)
+    trend_map: dict[str, list[int]] = {}
 
+    for row in report_agg_rows:
+        cnt = int(row.cnt or 0)
+        total_reports += cnt
+        total_scored_count += int(row.scored_cnt or 0)
+        total_risk_sum += float(row.risk_sum or 0.0)
+        high_risk_count += int(row.high_cnt or 0)
+
+        status_key = row.status.value if isinstance(row.status, ReportStatus) else str(row.status)
+        channel_key = row.channel.value if isinstance(row.channel, ReportChannel) else str(row.channel)
+        counts_by_status[status_key] = counts_by_status.get(status_key, 0) + cnt
+        counts_by_channel[channel_key] = counts_by_channel.get(channel_key, 0) + cnt
+
+        if row.day is not None:
+            day_str = row.day.isoformat() if hasattr(row.day, "isoformat") else str(row.day)
+            bucket = trend_map.get(day_str)
+            if bucket is None:
+                bucket = [0, 0, 0]
+                trend_map[day_str] = bucket
+            bucket[0] += cnt
+            if status_key == ReportStatus.CONFIRMED.value:
+                bucket[1] += cnt
+            elif status_key == ReportStatus.FALSE_POSITIVE.value:
+                bucket[2] += cnt
+
+    average_risk_score = (
+        round(total_risk_sum / total_scored_count, 2) if total_scored_count > 0 else 0.0
+    )
     confirmed_count = counts_by_status.get(ReportStatus.CONFIRMED.value, 0)
     false_positive_count = counts_by_status.get(ReportStatus.FALSE_POSITIVE.value, 0)
     reviewed_count = confirmed_count + false_positive_count
@@ -106,6 +132,39 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
         cnt = counts_by_status.get(st.value, 0)
         pct = round((cnt / total_reports) * 100.0, 1) if total_reports > 0 else 0.0
         verdict_breakdown.append(VerdictBreakdownPoint(status=st.value, count=cnt, percentage=pct))
+
+    today = datetime.now(timezone.utc).date()
+    start_date = today - timedelta(days=13)
+    daily_trend: list[DailyTrendPoint] = []
+    for offset_days in range(14):
+        day = (start_date + timedelta(days=offset_days)).isoformat()
+        day_total, day_confirmed, day_fp = trend_map.get(day, (0, 0, 0))
+        daily_trend.append(
+            DailyTrendPoint(
+                date=day,
+                total=day_total,
+                confirmed=day_confirmed,
+                false_positive=day_fp,
+            )
+        )
+
+    if total_reports == 0:
+        return AdminAnalyticsResponse(
+            total_reports=0,
+            counts_by_status=counts_by_status,
+            counts_by_channel=counts_by_channel,
+            average_risk_score=0.0,
+            confirmed_count=0,
+            false_positive_count=0,
+            false_positive_rate=0.0,
+            daily_trend=daily_trend,
+            reviewed_count=0,
+            pending_review_count=0,
+            high_risk_count=0,
+            verdict_breakdown=verdict_breakdown,
+            trending_vectors=[],
+            top_waves=[],
+        )
 
     vector_rows = db.execute(
         select(
@@ -135,49 +194,6 @@ def get_admin_analytics(db: Session = Depends(get_db)) -> AdminAnalyticsResponse
     wave_corpus = load_wave_corpus(db, confirmed_only=False)
     wave_clusters = attach_wave_clusters(wave_corpus, wave_corpus)
     top_waves = summarize_top_waves(wave_clusters, limit=5)
-
-    today = datetime.now(timezone.utc).date()
-    start_date = today - timedelta(days=13)
-    start_dt = datetime(start_date.year, start_date.month, start_date.day, tzinfo=timezone.utc)
-
-    date_col = func.date(Report.created_at)
-    trend_rows = db.execute(
-        select(
-            date_col.label("day"),
-            func.count(Report.id).label("total"),
-            func.sum(
-                case((Report.status == ReportStatus.CONFIRMED, 1), else_=0)
-            ).label("confirmed"),
-            func.sum(
-                case((Report.status == ReportStatus.FALSE_POSITIVE, 1), else_=0)
-            ).label("false_positive"),
-        )
-        .where(Report.created_at >= start_dt)
-        .group_by(date_col)
-        .order_by(date_col.asc())
-    ).all()
-
-    trend_map: dict[str, tuple[int, int, int]] = {}
-    for row in trend_rows:
-        day_str = row.day.isoformat() if hasattr(row.day, "isoformat") else str(row.day)
-        trend_map[day_str] = (
-            int(row.total or 0),
-            int(row.confirmed or 0),
-            int(row.false_positive or 0),
-        )
-
-    daily_trend: list[DailyTrendPoint] = []
-    for offset_days in range(14):
-        day = (start_date + timedelta(days=offset_days)).isoformat()
-        day_total, day_confirmed, day_fp = trend_map.get(day, (0, 0, 0))
-        daily_trend.append(
-            DailyTrendPoint(
-                date=day,
-                total=day_total,
-                confirmed=day_confirmed,
-                false_positive=day_fp,
-            )
-        )
 
     return AdminAnalyticsResponse(
         total_reports=total_reports,

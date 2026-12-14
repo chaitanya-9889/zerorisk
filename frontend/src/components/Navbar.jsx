@@ -101,6 +101,7 @@ export default function Navbar() {
               </div>
               <button
                 type="button"
+                data-testid="nav-logout-btn"
                 onClick={handleLogout}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-rose-500/50 hover:bg-rose-500/10 hover:text-rose-200"
               >

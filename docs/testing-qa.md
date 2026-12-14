@@ -1,0 +1,165 @@
+# ZeroRisk — Verification, Validation & Quality Assurance (BACSE204 Exp. 10)
+
+---
+
+## 1. Verification & Validation Strategy
+
+ZeroRisk applies a multi-layered QA pyramid matching iterative-incremental delivery while respecting $0 free-tier boundaries:
+
+1. **Static & Build Gates (Frontend):** ESLint (`eslint .`) and Vite production bundling (`vite build`) verify hook discipline, clean imports, and zero-error bundles.
+2. **Unit & White-Box Tests (`pytest`):** Offline tests exercise internal control-flow branches across URL intelligence (`url_intel.py`), scam wave clustering (`clustering.py`), local `zxing-cpp` QR decoding (`qr_decoder.py`), and WHOIS caching (`whois_service.py`).
+3. **Black-Box API & Integration Tests (`pytest` + `FastAPI TestClient`):** Equivalence Partitioning (EP), Boundary Value Analysis (BVA), and Decision Table tests verify schema limits, MIME/upload guardrails, JWT RBAC (`401`/`403`), and the strict 5-state lifecycle against Neon PostgreSQL with deterministic `finally:` row cleanup.
+4. **Non-Functional Latency Benchmark (`NFR-01`):** Wall-clock timing checks assert core scoring, feed, and analytics endpoints complete under the `< 3.0s` SLA.
+5. **Selenium 4 End-to-End Browser Tests (`RUN_E2E=1`):** Headless/headed Chrome journeys via Selenium Manager verify full user, analyst, RBAC, public feed, and Recharts admin workflows against live FastAPI + Vite servers.
+
+### Execution Commands (Windows PowerShell)
+
+```powershell
+# 1. Install test-only dependencies in local venv (kept out of production requirements.txt)
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+
+# 2. Run offline backend unit, QA, and API integration suites (with latency output)
+backend\.venv\Scripts\python.exe -m pytest backend\tests -v -s
+
+# 3. Run Selenium 4 E2E suite (requires FastAPI on :8000 and Vite on :5173)
+$env:RUN_E2E="1"
+backend\.venv\Scripts\python.exe -m pytest backend\tests\test_e2e_selenium.py -v
+
+# 4. Run frontend lint & production build checks
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
+
+---
+
+## 2. Black-Box Test Design Tables
+
+### 2.1 Equivalence Partitioning (EP) & Boundary Value Analysis (BVA)
+
+| Target Module / Endpoint | Parameter / Partition | Tested Boundary & Representative Inputs | Expected Output / Status | Test Reference |
+| :--- | :--- | :--- | :--- | :--- |
+| `POST /reports/submit` & `/reports/quick-scan` | Empty / whitespace `content` | `""`, `"   \n\t  "` | `422 Unprocessable Entity` | `test_blackbox_ep_bva_text_url_and_risk_bands` |
+| `POST /reports/submit` | Invalid / disallowed `channel` | `"ftp"`, `"whatsapp"`, `"image"` | `422 Unprocessable Entity` | `test_blackbox_ep_bva_text_url_and_risk_bands` |
+| `POST /reports/submit` & `/quick-scan` | Minimal & nominal valid inputs | `url`: `"qa-xxxx.io"`, `sms`: `"hi"`, `email`: `"Verify your payroll login"` | `201 Created` (`/submit`), `200 OK` (`/quick-scan`) | `test_blackbox_ep_bva_text_url_and_risk_bands` |
+| `ReportSubmitRequest.content` | Upper length boundary (`max_length=20000`) | `"x" * 20000` (at limit) vs. `"x" * 20001` (over limit) | `20000` -> `201`/`200`; `20001` -> `422` | `test_blackbox_ep_bva_text_url_and_risk_bands` |
+| `_compute_risk_level()` (`reports.py`) | Risk score bands (`0–100`) | `0.0`, `29.0`, `29.9` (`Low`); `30.0`, `69.0`, `69.9` (`Medium`); `70.0`, `100.0` (`High`) | Exact band `"Low"` / `"Medium"` / `"High"` | `test_blackbox_ep_bva_text_url_and_risk_bands` |
+| `POST /reports/submit-image` | Allowed & unsupported MIME types | `image/png`, `image/jpeg`, `image/webp` vs. `text/plain`, `application/pdf` | Allowed -> `201`; unsupported -> `400` | `test_blackbox_ep_bva_image_upload_mime_and_size` |
+| `POST /reports/submit-image` | 5 MB upload cap (`5,242,880` bytes) | `5 * 1024 * 1024` bytes (exact) vs. `(5 * 1024 * 1024) + 1` bytes | Exact -> `201`; `+1` byte -> `413` (0 DB rows added) | `test_blackbox_ep_bva_image_upload_mime_and_size` |
+
+### 2.2 Decision Table — 5-State Report Lifecycle & RBAC Matrix
+
+| Rule | Caller Role | Endpoint / Action | Current State | Target State | Expected HTTP | Expected Side Effects |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **DT-01** | Unauthenticated | `/submit`, `/quick-scan`, `/analyst/queue`, `/admin/analytics` | N/A | N/A | `401` | Request blocked before handler |
+| **DT-02** | `User` | `GET /analyst/queue`, `GET /admin/analytics`, `PATCH /status` | `Auto-scored` | `Under Review` | `403` | No state change or review log |
+| **DT-03** | `Analyst` | `GET /admin/analytics` | N/A | N/A | `403` | Admin telemetry protected |
+| **DT-04** | `Analyst` / `Admin` | `PATCH /reports/{id}/status` | `Auto-scored` | `Confirmed` or `False Positive` | `400` | Must claim `Under Review` first |
+| **DT-05** | `Analyst` / `Admin` | `PATCH /reports/{id}/status` | `Auto-scored` | `Under Review` | `200` | `ReviewLog` entry appended |
+| **DT-06** | `Analyst` / `Admin` | `PATCH /reports/{id}/status` | `Under Review` | `Confirmed` | `200` | `ReviewLog` persisted; visible on public `/feed` |
+| **DT-07** | `Analyst` / `Admin` | `PATCH /reports/{id}/status` | `Under Review` | `False Positive` | `200` | `ReviewLog` persisted; excluded from `/feed`; updates FP rate |
+| **DT-08** | `Analyst` / `Admin` | `PATCH /reports/{id}/status` | `Confirmed` or `False Positive` | Any state | `400` | Terminal states locked against edits |
+
+---
+
+## 3. White-Box Testing & McCabe Cyclomatic Complexity $V(G)$
+
+Complexity is computed directly from source control-flow decision points ($P$: `if`, `elif`, `for`, `while`, `except`, `and`, `or`, ternary `if/else`, and comprehension conditions) using $V(G) = P + 1$.
+
+### 3.1 Cyclomatic Complexity Inventory (Source-Verified)
+
+| Module | Function | Decision Points ($P$) | $V(G) = P + 1$ | Risk Rating | Basis Test Cases Mapped |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| `ml/predictor.py` | `_select_top_explanations` | 13 | **14** | Moderate (11–20) | `test_ml.py` (risky vs. safe cues & min-3 padding) |
+| `ml/predictor.py` | `predict_url` | 4 | **5** | Low (1–10) | `test_ml.py` (valid, empty error, SHAP contribs) |
+| `ml/predictor.py` | `predict_text` | 11 | **12** | Moderate (11–20) | `test_ml.py` (signals, meaningful terms, empty match) |
+| `backend/app/services/lifecycle.py` | `transition_report_status` | 3 | **4** | Low (1–10) | `test_qa_suite.py` (`DT-04`..`DT-08`), `test_api.py` |
+| `backend/app/services/lifecycle.py` | `build_report_detail_response` | 8 | **9** | Low (1–10) | `test_url_intel.py`, `test_image_scan.py` |
+| `backend/app/services/url_intel.py` | `_check_ssrf_target` | 15 | **16** | Moderate (11–20) | `test_whitebox_url_intel_branches`, `test_url_intel.py` |
+| `backend/app/services/url_intel.py` | `_token_matches_brand` | 16 | **17** | Moderate (11–20) | `test_url_intel.py` (leetspeak, affixes, no false positives) |
+| `backend/app/services/url_intel.py` | `inspect_domain_spoofing` | 25 | **26** | High (21+) | `test_whitebox_url_intel_branches`, `test_url_intel.py` |
+| `backend/app/services/url_intel.py` | `analyze_url_intel` | 31 | **32** | High (21+) | `test_whitebox_url_intel_branches`, `test_url_intel.py` |
+| `backend/app/services/clustering.py` | `_extract_domain_signature` | 20 | **21** | High (21+) | `test_whitebox_clustering_branches`, `test_clustering_and_feed.py` |
+| `backend/app/services/clustering.py` | `_extract_upi_vpa` | 10 | **11** | Moderate (11–20) | `test_whitebox_clustering_branches`, `test_clustering_and_feed.py` |
+| `backend/app/services/clustering.py` | `_texts_similar` | 5 | **6** | Low (1–10) | `test_whitebox_clustering_branches` |
+| `backend/app/services/clustering.py` | `attach_wave_clusters` | 30 | **31** | High (21+) | `test_whitebox_clustering_branches`, `test_clustering_and_feed.py` |
+| `backend/app/services/whois_service.py` | `normalize_domain` | 10 | **11** | Moderate (11–20) | `test_whitebox_whois_service_...`, `test_whois.py` |
+| `backend/app/services/whois_service.py` | `lookup_whois` | 8 | **9** | Low (1–10) | `test_whitebox_whois_service_...`, `test_whois.py` |
+| `backend/app/services/qr_decoder.py` | `_parse_qr_payload` | 4 | **5** | Low (1–10) | `test_image_scan.py` (UPI, URL, text payloads) |
+| `backend/app/services/qr_decoder.py` | `decode_qr_payloads` | 12 | **13** | Moderate (11–20) | `test_image_scan.py` (direct, low-contrast retry, invalid) |
+
+> [!NOTE]
+> Functions exceeding $V(G) = 20$ (`analyze_url_intel`, `inspect_domain_spoofing`, `attach_wave_clusters`, `_extract_domain_signature`) have dedicated white-box branch suites in `test_qa_suite.py`, `test_url_intel.py`, and `test_clustering_and_feed.py` covering every conditional path and fallback.
+
+### 3.2 Control Flow Graph — `transition_report_status()` (`backend/app/services/lifecycle.py`)
+
+```mermaid
+flowchart TD
+    N1["N1: Read previous_status and allowed_targets"] --> N2{"N2: new_status not in allowed_targets?"}
+    N2 -->|"True (Invalid)"| N3{"N3: not allowed_targets (Terminal)?"}
+    N2 -->|"False (Valid)"| N7["N7: Update status, create ReviewLog, commit"]
+    N3 -->|"True"| N4["N4: Build terminal-state error message"]
+    N3 -->|"False"| N5a{"N5a: for s in allowed_targets?"}
+    N5a -->|"Next item"| N5b["N5b: Format s.value"]
+    N5b --> N5a
+    N5a -->|"Done"| N5c["N5c: Build invalid-transition message"]
+    N4 --> N6["N6: Raise HTTPException 400"]
+    N5c --> N6
+    N6 --> N8["N8: Exit"]
+    N7 --> N8
+```
+
+* **Nodes ($N$):** `10` (`N1`, `N2`, `N3`, `N4`, `N5a`, `N5b`, `N5c`, `N6`, `N7`, `N8`)
+* **Edges ($E$):** `12` (`N1->N2`, `N2->N3`, `N2->N7`, `N3->N4`, `N3->N5a`, `N5a->N5b`, `N5b->N5a`, `N5a->N5c`, `N4->N6`, `N5c->N6`, `N6->N8`, `N7->N8`)
+* **Verification:**
+  $$V(G) = E - N + 2 = 12 - 10 + 2 = 4$$
+  $$V(G) = P + 1 = 3 + 1 = 4 \quad (\text{2 } \texttt{if} \text{ checks + 1 generator } \texttt{for})$$
+
+---
+
+## 4. Non-Functional Performance & Free-Tier Budget (`NFR-01`)
+
+`test_nfr01_endpoint_latency_under_3_seconds` warms the FastAPI lifespan ML models and Neon pool (`/health/db`), mocks external network hops (WHOIS/Gemini/HEAD), and enforces `< 3.0s` per endpoint:
+
+| Endpoint | Measurement Scope | SLA Target | Observed Local PowerShell Timing |
+| :--- | :--- | :---: | :--- |
+| `POST /reports/submit` (`url`) | URL ML + mocked intel/WHOIS + Neon insert | `< 3.0s` | *Run `pytest -s` locally to record* |
+| `POST /reports/submit` (`sms`) | TF-IDF text ML + mocked Gemini + Neon insert | `< 3.0s` | *Run `pytest -s` locally to record* |
+| `POST /reports/quick-scan` (`url`) | Stateless URL ML + mocked intel/WHOIS (0 report writes) | `< 3.0s` | *Run `pytest -s` locally to record* |
+| `GET /reports/feed` | Confirmed query + wave clustering | `< 3.0s` | *Run `pytest -s` locally to record* |
+| `GET /admin/analytics` | SQL aggregations + trending vectors + wave summary | `< 3.0s` | *Run `pytest -s` locally to record* |
+
+**Free-Tier Resource Guardrails:**
+* **Render (512 MB RAM):** Lightweight `joblib` models loaded once at startup; streaming 64 KB image upload chunks capped at 5 MB; zero headless browser dependencies in production `requirements.txt` (`selenium` isolated in `requirements-dev.txt`).
+* **Neon PostgreSQL:** `quick-scan` omits report persistence; `submit-image` stores `<= 1000`-char text summaries only (zero raw image bytes/base64); all QA & E2E tests delete seeded records in `finally:` blocks.
+
+---
+
+## 5. Selenium 4 E2E Specification & Final RTM
+
+### 5.1 Selenium End-to-End Journeys (`backend/tests/test_e2e_selenium.py`)
+
+| Test ID | Journey | Preconditions | Verification Steps & Assertions | Guaranteed Cleanup |
+| :--- | :--- | :--- | :--- | :--- |
+| **E2E-01** | User Auth & Lookalike URL Scan -> Risk Card | Seeded `User`, FastAPI `:8000`, Vite `:5173` | Login at `/login` -> submit `https://paypa1-secure-verify-e2e-*.xyz/login` on `/scan` -> assert `risk-card`, `risk-score-value`, `risk-features-list`, `whois-panel`, `url-intel-panel` -> confirm listed on `/my-reports` | `finally:` deletes `review_logs`, `risk_features`, `reports`, `whois_data`, and seeded `users` |
+| **E2E-02** | Analyst Triage -> Confirm Scam -> Public Feed | Report from `E2E-01`, seeded `Analyst` | Login as `Analyst` -> filter `/analyst` -> Claim for Review -> enter audit note -> Confirm Scam -> logout -> visit `/feed` unauthenticated -> search token -> verify defanged `[.]` text with zero clickable `<a href>` | Same `finally:` teardown |
+| **E2E-03** | Standard User RBAC 403 UI Blocking | Seeded `User` | Login as `User` -> visit `/analyst` & `/admin` -> assert `access-denied-card` (`Access Restricted (403)`) and absence of verdict/chart controls | Same `finally:` teardown |
+| **E2E-04** | Admin Analytics Dashboard & Charts | Seeded `Admin` | Login as `Admin` -> visit `/admin` -> wait for `admin-kpi-grid` and `.recharts-wrapper svg` inside `admin-charts-grid` -> assert zero uncaught `SEVERE` browser errors | Same `finally:` teardown |
+
+### 5.2 Final Requirements Traceability Matrix (RTM)
+
+| Req ID | Requirement | Implementation Modules | Automated `pytest` Cases | Selenium E2E | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **FR-01** | Multi-channel submission (`url`, `sms`, `email`) | `backend/app/routers/reports.py`, `frontend/src/pages/ScanPage.jsx` | `test_api.py`, `test_qa_suite.py` (EP/BVA) | `E2E-01` | Verified |
+| **FR-02** | 0–100 explainable ML risk score + Gemini Layer 2 | `ml/predictor.py`, `backend/app/services/ai_verifier.py`, `RiskCard.jsx` | `test_ml.py`, `test_ai_verifier.py`, `test_qa_suite.py` | `E2E-01` | Verified |
+| **FR-03** | Cached WHOIS lookup (7-day TTL, 3s timeout, safe fallback) | `backend/app/services/whois_service.py`, `backend/app/routers/whois.py` | `test_whois.py`, `test_qa_suite.py` (white-box) | `E2E-01` | Verified |
+| **FR-04** | Strict 5-state analyst lifecycle & audit trail | `backend/app/services/lifecycle.py`, `analyst.py`, `AnalystQueuePage.jsx` | `test_api.py`, `test_clustering_and_feed.py`, `test_qa_suite.py` (decision table) | `E2E-02` | Verified |
+| **FR-05** | Searchable public Community Feed (`Confirmed` only) | `backend/app/routers/reports.py` (`/feed`), `CommunityFeedPage.jsx` | `test_clustering_and_feed.py`, `test_qa_suite.py` | `E2E-02` | Verified |
+| **FR-06** | Thin Chrome MV3 extension + stateless `/quick-scan` | `extension/manifest.json`, `extension/popup.*`, `reports.py` | `test_admin_and_extension.py`, `test_qa_suite.py` | — (MV3 Unpacked) | Verified |
+| **FR-07** | Admin analytics dashboard (Recharts & SQL metrics) | `backend/app/routers/admin.py`, `AdminAnalyticsPage.jsx` | `test_api.py`, `test_admin_and_extension.py` | `E2E-04` | Verified |
+| **UPG-01** | Multimodal Image & QR Scanner (`zxing-cpp` + Gemini Vision) | `qr_decoder.py`, `ai_verifier.py`, `reports.py` (`/submit-image`), `ScanPage.jsx` | `test_image_scan.py`, `test_qa_suite.py` (MIME & 5 MB BVA) | — | Verified |
+| **UPG-02** | Safe HEAD Redirect Unwrapper, SSRF Guard & Lookalike/Punycode | `backend/app/services/url_intel.py`, `RiskCard.jsx` | `test_url_intel.py`, `test_qa_suite.py` (white-box) | `E2E-01` | Verified |
+| **UPG-03** | Active Scam Wave Clustering (`domain`, `upi`, `contact`, `text`) | `backend/app/services/clustering.py`, `analyst.py`, `reports.py` | `test_clustering_and_feed.py`, `test_qa_suite.py` (white-box) | `E2E-02` | Verified |
+| **UPG-04** | Right-Click "Scan with ZeroRisk" Shadow DOM Chrome Shield | `extension/background.js`, `extension/content_overlay.js` | `test_admin_and_extension.py` (CORS + `/quick-scan`) | — (MV3 Unpacked) | Verified |
+| **NFR-01** | End-to-end scoring & analytics latency `< 3.0s` on free tier | FastAPI lifespan ML warm-up, stateless `/quick-scan` | `test_nfr01_endpoint_latency_under_3_seconds` | — | Verified |
+| **NFR-02** | Strict JWT RBAC (`401`/`403`) + `chrome-extension://*` CORS | `backend/app/core/security.py`, `main.py`, `ProtectedRoute.jsx` | `test_api.py`, `test_qa_suite.py`, `test_admin_and_extension.py` | `E2E-03` | Verified |
+| **NFR-03** | Graceful fault isolation (WHOIS/DNS/Gemini/SSRF fallbacks) | `whois_service.py`, `url_intel.py`, `ai_verifier.py`, `qr_decoder.py` | `test_whois.py`, `test_url_intel.py`, `test_ai_verifier.py`, `test_image_scan.py` | — | Verified |

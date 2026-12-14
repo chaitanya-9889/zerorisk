@@ -194,7 +194,7 @@ export default function AdminAnalyticsPage() {
       ) : data ? (
         <>
           {/* Top KPI Row */}
-          <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div data-testid="admin-kpi-grid" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span>Total Submissions</span>
@@ -253,7 +253,7 @@ export default function AdminAnalyticsPage() {
           ) : (
             <>
               {/* Charts Grid */}
-              <div className="grid gap-6 lg:grid-cols-2">
+              <div data-testid="admin-charts-grid" className="grid gap-6 lg:grid-cols-2">
                 {/* Chart 1: Submission Volume by Channel */}
                 <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
                   <div className="mb-4 flex items-center justify-between">

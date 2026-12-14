@@ -13,9 +13,9 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from ..models import Report, ReportChannel, ReportStatus
+from ..models import Report, ReportChannel, ReportStatus, RiskFeature
 from ..schemas.reports import WaveClusterResponse
 from .url_intel import MULTI_PART_PUBLIC_SUFFIXES, URL_SHORTENERS
 
@@ -505,18 +505,87 @@ def summarize_top_waves(
     return [to_wave_cluster_response(item) for item in ordered[:limit]]
 
 
+@dataclass(slots=True)
+class _CorpusFeature:
+    feature_name: str
+    feature_value: str
+    description: str
+
+
+@dataclass(slots=True)
+class _CorpusReport:
+    id: int
+    channel: Any
+    content: str
+    created_at: datetime | None
+    updated_at: datetime | None
+    risk_features: list[_CorpusFeature]
+
+
 def load_wave_corpus(
     db: Session,
     *,
     confirmed_only: bool,
     limit: int = 500,
-) -> list[Report]:
-    """Fetch recent reports with risk_features for deterministic scam wave clustering."""
-    stmt = select(Report).options(selectinload(Report.risk_features))
-    if confirmed_only:
-        stmt = stmt.where(Report.status == ReportStatus.CONFIRMED)
-    else:
-        stmt = stmt.where(Report.status != ReportStatus.FALSE_POSITIVE)
-    return list(
-        db.scalars(stmt.order_by(Report.created_at.desc(), Report.id.desc()).limit(limit)).all()
+) -> list[_CorpusReport]:
+    """Fetch minimal report columns and URL-intel features in one SQL query for wave clustering."""
+    status_filter = (
+        Report.status == ReportStatus.CONFIRMED
+        if confirmed_only
+        else Report.status != ReportStatus.FALSE_POSITIVE
     )
+    wave_base = (
+        select(
+            Report.id.label("id"),
+            Report.channel.label("channel"),
+            Report.content.label("content"),
+            Report.created_at.label("created_at"),
+            Report.updated_at.label("updated_at"),
+        )
+        .where(status_filter)
+        .order_by(Report.created_at.desc(), Report.id.desc())
+        .limit(limit)
+        .subquery("wave_base")
+    )
+    stmt = (
+        select(
+            wave_base.c.id,
+            wave_base.c.channel,
+            wave_base.c.content,
+            wave_base.c.created_at,
+            wave_base.c.updated_at,
+            RiskFeature.feature_name,
+            RiskFeature.feature_value,
+            RiskFeature.description,
+        )
+        .select_from(wave_base)
+        .outerjoin(
+            RiskFeature,
+            (RiskFeature.report_id == wave_base.c.id)
+            & RiskFeature.feature_name.in_(("url_redirect_chain", "url_ssrf_blocked")),
+        )
+        .order_by(wave_base.c.created_at.desc(), wave_base.c.id.desc())
+    )
+
+    corpus_by_id: dict[int, _CorpusReport] = {}
+    for row in db.execute(stmt).all():
+        entry = corpus_by_id.get(row.id)
+        if entry is None:
+            entry = _CorpusReport(
+                id=row.id,
+                channel=row.channel,
+                content=row.content,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                risk_features=[],
+            )
+            corpus_by_id[row.id] = entry
+        if row.feature_name is not None:
+            entry.risk_features.append(
+                _CorpusFeature(
+                    feature_name=str(row.feature_name),
+                    feature_value=str(row.feature_value or ""),
+                    description=str(row.description or ""),
+                )
+            )
+    return list(corpus_by_id.values())

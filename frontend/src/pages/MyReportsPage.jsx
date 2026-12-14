@@ -293,6 +293,7 @@ export default function MyReportsPage() {
               <button
                 key={item.id}
                 type="button"
+                data-testid="my-report-item"
                 onClick={() => handleSelectReport(item.id)}
                 className={`flex w-full items-center justify-between gap-4 rounded-xl border p-4 text-left transition ${
                   isSelected

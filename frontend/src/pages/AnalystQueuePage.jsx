@@ -429,6 +429,7 @@ export default function AnalystQueuePage() {
                 <button
                   key={item.id}
                   type="button"
+                  data-testid="analyst-queue-item"
                   onClick={() => handleSelectReport(item.id)}
                   className={`w-full rounded-xl border p-4 text-left transition ${
                     isSelected
@@ -573,7 +574,10 @@ export default function AnalystQueuePage() {
                 )}
 
                 {actionSuccess && (
-                  <div className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                  <div
+                    data-testid="analyst-action-success"
+                    className="mt-4 flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-200"
+                  >
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                     <span>{actionSuccess}</span>
                   </div>
