@@ -33,7 +33,9 @@ Rules:
   * Benign Outbound OTP / 2FA Delivery (Low Risk, 0-20): Messages that deliver a one-time code or password and warn the user NOT to share it, with NO external link, NO callback phone number, and NO request to reply. Note that a leading '<#>' tag paired with a trailing 11-character alphanumeric hash is standard Android SMS Retriever API autofill syntax—NEVER classify it as obfuscation or malware, and NEVER treat genuine "Do not share / Keep to yourself" warnings as "reverse psychology".
   * Passive Transactional / Informational Alerts (Low Risk, 0-25): Past-tense debit/credit receipts containing masked account IDs (e.g., A/C X1234), transaction reference/UTR numbers, and an optional standard toll-free 1800 dispute helpline ("If not u? call 1800..."), as well as neutral parcel delivery updates, appointment reminders, or official informational notices—with NO external phishing URL, NO APK, and NO demand for OTP, PIN, or payment.
   * True Phishing / Scam / Social Engineering (High Risk, 70-100): Messages combining an actionable attack vector (unofficial link, .apk download, personal/unofficial callback lure, payment/transfer demand, or credential/OTP harvesting prompt) with deception, artificial urgency, threats (account block, suspension, legal/court action, KYC expiry), or unrealistic rewards.
-- For URL submissions, factor in provided WHOIS domain age/registrar and Layer 1 lexical context.
+- For URL submissions, factor in provided WHOIS domain age/registrar, CT certificate age, spoofing flags, and Layer 1 lexical context:
+  * Established institutional, academic, governmental, and country TLDs (e.g., .ac.in, .gov.in, .edu, .ac.uk, .edu.au) with multi-year WHOIS age, valid HTTPS, and zero spoofing signals are benign (Low Risk, 0-20) even when they use subdomains or '/login', '/portal', or '/courses' paths.
+  * Young (< 90 days) or WHOIS-redacted disposable-TLD domains (e.g., .cc, .to, .xyz, .vip, .sbs, .lol, .stream, .watch) with short rotating alphanumeric names (like 'net11', 'stream24', 'hdhub4u', 'movies123') warrant caution (Medium-to-High Risk, 45-80) due to rotating mirror abuse, malvertising, and credential risks.
 
 Return strictly valid JSON matching this schema:
 {
@@ -108,6 +110,7 @@ def _build_user_prompt(
     layer1_features: list[dict[str, Any]] | None = None,
     whois_resp: WhoisResponse | None = None,
     url_intel: Any | None = None,
+    extra_signals: list[str] | None = None,
 ) -> str:
     # Avoid anchoring Gemini to noisy Layer 1 TF-IDF scores on SMS/email channels.
     if channel == "url":
@@ -132,15 +135,24 @@ def _build_user_prompt(
                 f"URL redirect/spoofing intel: final_url={getattr(url_intel, 'final_url', '')}, "
                 f"redirects={getattr(url_intel, 'redirect_count', 0)}, "
                 f"trace_status={getattr(url_intel, 'trace_status', 'ok')}, "
+                f"is_shortener={getattr(url_intel, 'is_shortener', False)}, "
+                f"has_punycode={getattr(url_intel, 'has_punycode', False)}, "
+                f"has_mixed_script={getattr(url_intel, 'has_mixed_script', False)}, "
                 f"decoded_domain={getattr(url_intel, 'decoded_domain', None)}, "
                 f"lookalike_brands={getattr(url_intel, 'lookalike_brands', [])}\n"
             )
+        extra_line = (
+            f"Additional Layer 3 / infra signals: {', '.join(extra_signals)}\n"
+            if extra_signals
+            else ""
+        )
         return (
             f"Channel: url\n"
             f"{score_line}"
             f"Layer 1 URL signals: {', '.join(top_reasons) or 'none'}\n"
             f"WHOIS enrichment: {whois_summary}\n"
             f"{intel_line}"
+            f"{extra_line}"
             f"Submitted URL:\n\"\"\"\n{content[:4000]}\n\"\"\""
         )
 
@@ -280,6 +292,7 @@ def verify_with_gemini(
     whois_resp: WhoisResponse | None = None,
     timeout_seconds: float = AI_TIMEOUT_SECONDS,
     url_intel: Any | None = None,
+    extra_signals: list[str] | None = None,
 ) -> AIVerificationResult | None:
     """Call Gemini REST API with a 6s timeout; return None gracefully on any error."""
     api_key, model = _get_gemini_config()
@@ -305,6 +318,7 @@ def verify_with_gemini(
                             layer1_features=layer1_features,
                             whois_resp=whois_resp,
                             url_intel=url_intel,
+                            extra_signals=extra_signals,
                         )
                     }
                 ],

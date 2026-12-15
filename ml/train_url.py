@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import random
+import re
 from pathlib import Path
 
 import joblib
@@ -23,17 +24,34 @@ RANDOM_STATE = 42
 BENIGN_TRAINING_PATHS: tuple[str, ...] = (
     "/about",
     "/docs",
+    "/docs/overview",
     "/help",
     "/contact",
+    "/courses",
+    "/e-learning",
+    "/vtop/login",
     "/products/overview",
     "/support/faq",
     "/en/latest/guide/reference.html",
     "/2026/04/release-notes",
 )
+BENIGN_SUBDOMAIN_PREFIXES: tuple[str, ...] = (
+    "portal.",
+    "docs.",
+    "onlinecourses.",
+    "vtop.",
+)
+BENIGN_MULTIPART_TLDS: tuple[str, ...] = (
+    ".ac.in",
+    ".gov.in",
+    ".co.uk",
+    ".edu",
+)
+_SWAP_SINGLE_TLD_RE = re.compile(r"^(https?://[^/?#]+?)\.(?:com|org|net)(?=$|[/?#])", re.IGNORECASE)
 
 
 def _debias_legit_training_urls(urls: list[str], labels: list[int], seed: int = RANDOM_STATE) -> list[str]:
-    """Counteract PhiUSIIL's 100% 'https://www.<root>' legitimate URL bias on train split only."""
+    """Counteract PhiUSIIL 'https://www.<root>.com' bias with realistic paths, subdomains, and multi-TLDs."""
     rng = random.Random(seed)
     adjusted: list[str] = []
     for url, label in zip(urls, labels):
@@ -41,9 +59,21 @@ def _debias_legit_training_urls(urls: list[str], labels: list[int], seed: int = 
             adjusted.append(url)
             continue
         candidate = url
-        if rng.random() < 0.5 and candidate.startswith("https://www."):
-            candidate = "https://" + candidate[len("https://www."):]
-        if rng.random() < 0.35:
+        # Strip 'www.' on 45% of samples or replace with a clean benign single subdomain on 18%.
+        sub_roll = rng.random()
+        if candidate.startswith("https://www."):
+            if sub_roll < 0.45:
+                candidate = "https://" + candidate[len("https://www.") :]
+            elif sub_roll < 0.63:
+                candidate = "https://" + rng.choice(BENIGN_SUBDOMAIN_PREFIXES) + candidate[len("https://www.") :]
+        elif candidate.startswith("https://") and sub_roll < 0.12:
+            candidate = "https://" + rng.choice(BENIGN_SUBDOMAIN_PREFIXES) + candidate[len("https://") :]
+
+        # Teach the model that multi-part country/academic suffixes are normal benign infrastructure.
+        if rng.random() < 0.15 and _SWAP_SINGLE_TLD_RE.match(candidate):
+            candidate = _SWAP_SINGLE_TLD_RE.sub(rf"\1{rng.choice(BENIGN_MULTIPART_TLDS)}", candidate, count=1)
+
+        if rng.random() < 0.40:
             candidate = candidate.rstrip("/") + rng.choice(BENIGN_TRAINING_PATHS)
         adjusted.append(candidate)
     return adjusted

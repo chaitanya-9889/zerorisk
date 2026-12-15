@@ -26,7 +26,7 @@ def test_multi_hop_redirect_chain_and_shortener(monkeypatch: pytest.MonkeyPatch)
     """Shortener URL expands across multiple hops with HEAD requests and detects final lookalike."""
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: _fake_addrinfo("93.184.216.34"),
+        lambda host, port, *args, **kwargs: _fake_addrinfo("93.184.216.34"),
     )
 
     real_head = httpx.Client.head
@@ -69,7 +69,7 @@ def test_max_hops_reached_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     """Redirect tracer caps cleanly at 5 hops and returns max_hops_reached."""
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: _fake_addrinfo("93.184.216.34"),
+        lambda host, port, *args, **kwargs: _fake_addrinfo("93.184.216.34"),
     )
 
     real_head = httpx.Client.head
@@ -113,7 +113,7 @@ def test_ssrf_blocks_private_ips_schemes_and_redirects(monkeypatch: pytest.Monke
     monkeypatch.setattr(httpx.Client, "head", tracking_head)
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: _fake_addrinfo(
+        lambda host, port, *args, **kwargs: _fake_addrinfo(
             "10.0.0.15" if host == "internal-rebind.example" else "93.184.216.34"
         ),
     )
@@ -150,7 +150,7 @@ def test_timeout_and_dns_unreachable_fallbacks(monkeypatch: pytest.MonkeyPatch) 
     """Timeouts and DNS resolution failures degrade cleanly without throwing exceptions."""
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: _fake_addrinfo("93.184.216.34"),
+        lambda host, port, *args, **kwargs: _fake_addrinfo("93.184.216.34"),
     )
 
     def raise_timeout(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
@@ -161,7 +161,7 @@ def test_timeout_and_dns_unreachable_fallbacks(monkeypatch: pytest.MonkeyPatch) 
     assert timed_out.trace_status == "timeout"
     assert timed_out.hop_chain == []
 
-    def raise_dns(host: str, port: int, **kwargs: Any) -> list[tuple[Any, ...]]:
+    def raise_dns(host: str, port: int, *args: Any, **kwargs: Any) -> list[tuple[Any, ...]]:
         raise socket.gaierror("NXDOMAIN")
 
     monkeypatch.setattr("app.services.url_intel.socket.getaddrinfo", raise_dns)
@@ -245,7 +245,7 @@ def test_submit_url_persists_intel_and_reconstructs_on_get(monkeypatch: pytest.M
 
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: _fake_addrinfo("93.184.216.34"),
+        lambda host, port, *args, **kwargs: _fake_addrinfo("93.184.216.34"),
     )
 
     real_head = httpx.Client.head
@@ -270,6 +270,11 @@ def test_submit_url_persists_intel_and_reconstructs_on_get(monkeypatch: pytest.M
         },
     )
     monkeypatch.setattr("app.routers.reports.verify_with_gemini", lambda **_: None)
+    monkeypatch.setattr(
+        "app.routers.reports.check_threat_feeds",
+        lambda _url: {"matched": False, "sources": [], "match_type": None},
+    )
+    monkeypatch.setattr("app.routers.reports.lookup_ct_certificate_age", lambda _domain: None)
 
     user_ids: list[int] = []
     report_ids: list[int] = []

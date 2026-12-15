@@ -237,7 +237,14 @@
       if (channel === 'url') {
         const intel = scan.url_intel
         const whois = scan.whois
-        if (intel?.lookalike_brands?.length) {
+        const feedMatch = (scan.risk_features || []).find(
+          (f) => f.feature_name === 'threat_feed_match',
+        )
+        if (feedMatch) {
+          body.appendChild(
+            el('div', 'zr-alert', `Active Threat Feed Match: ${feedMatch.feature_value}`),
+          )
+        } else if (intel?.lookalike_brands?.length) {
           body.appendChild(
             el(
               'div',

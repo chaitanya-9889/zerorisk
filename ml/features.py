@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
 from urllib.parse import urlsplit
+
+try:
+    from publicsuffixlist import PublicSuffixList as _PublicSuffixList
+except ImportError:  # pragma: no cover - safe fallback when optional dependency is absent
+    _PublicSuffixList = None
 
 PHISHING_KEYWORDS: tuple[str, ...] = (
     "login",
@@ -14,6 +21,35 @@ PHISHING_KEYWORDS: tuple[str, ...] = (
     "update",
     "kyc",
     "upi",
+)
+
+FALLBACK_MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "ac.in",
+        "edu.in",
+        "res.in",
+        "gov.in",
+        "co.in",
+        "org.in",
+        "net.in",
+        "nic.in",
+        "ac.uk",
+        "co.uk",
+        "org.uk",
+        "gov.uk",
+        "edu.au",
+        "com.au",
+        "net.au",
+        "org.au",
+        "ac.jp",
+        "co.jp",
+        "ne.jp",
+        "edu.sg",
+        "com.sg",
+        "com.br",
+        "co.nz",
+        "co.za",
+    }
 )
 
 SUSPICIOUS_TLDS: frozenset[str] = frozenset(
@@ -43,6 +79,14 @@ SUSPICIOUS_TLDS: frozenset[str] = frozenset(
         "icu",
         "buzz",
         "cc",
+        "to",
+        "sx",
+        "bz",
+        "lol",
+        "lat",
+        "vip",
+        "stream",
+        "watch",
         "pw",
         "ru",
         "su",
@@ -74,18 +118,112 @@ class ParsedUrlSignals:
     matched_keywords: tuple[str, ...]
     tld: str
     hostname: str
+    registered_root: str = ""
+    public_suffix: str = ""
+    hostname_keywords: tuple[str, ...] = ()
+
+
+@lru_cache(maxsize=1)
+def _get_psl() -> Any | None:
+    """Load Mozilla Public Suffix List once into memory with a safe None fallback."""
+    if _PublicSuffixList is None:
+        return None
+    try:
+        return _PublicSuffixList()
+    except Exception:
+        return None
+
+
+def _coerce_hostname(hostname_or_url: str) -> str:
+    raw = (hostname_or_url or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw or "/" in raw or raw.startswith("//"):
+        _, parseable = normalize_url(raw)
+        _, hostname = _safe_urlsplit(parseable)
+        return hostname
+    return raw.lower().rstrip(".")
+
+
+def extract_public_suffix(hostname_or_url: str) -> str:
+    """Resolve the exact public suffix (e.g., ac.in, edu.au, com) via PSL with safe fallback."""
+    hostname = _coerce_hostname(hostname_or_url)
+    if not hostname or _is_ip_address(hostname):
+        return ""
+
+    psl = _get_psl()
+    if psl is not None:
+        try:
+            suffix = psl.publicsuffix(hostname)
+            if suffix:
+                return str(suffix).lower()
+        except Exception:
+            pass
+
+    labels = [lbl for lbl in hostname.split(".") if lbl]
+    if not labels:
+        return ""
+    if len(labels) >= 2:
+        tail_two = ".".join(labels[-2:])
+        if tail_two in FALLBACK_MULTI_PART_PUBLIC_SUFFIXES:
+            return tail_two
+    return labels[-1]
+
+
+def extract_registered_root(hostname_or_url: str) -> str:
+    """Resolve the registered eTLD+1 root domain via PSL (stripping www.) with safe fallback."""
+    hostname = _coerce_hostname(hostname_or_url)
+    if not hostname:
+        return ""
+    if _is_ip_address(hostname):
+        return hostname
+
+    cleaned = hostname[4:] if hostname.startswith("www.") else hostname
+    psl = _get_psl()
+    if psl is not None:
+        try:
+            root = psl.privatesuffix(cleaned)
+            if root:
+                return str(root).lower()
+        except Exception:
+            pass
+
+    labels = [lbl for lbl in cleaned.split(".") if lbl]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    tail_two = ".".join(labels[-2:])
+    if tail_two in FALLBACK_MULTI_PART_PUBLIC_SUFFIXES and len(labels) >= 3:
+        return ".".join(labels[-3:])
+    return tail_two
+
+
+def _compute_subdomain_count(hostname: str, registered_root: str, is_ip: bool) -> int:
+    if is_ip or not hostname:
+        return 0
+    host_no_www = hostname[4:] if hostname.startswith("www.") else hostname
+    root_no_www = registered_root[4:] if registered_root.startswith("www.") else registered_root
+    if not root_no_www or host_no_www == root_no_www:
+        return 0
+    if host_no_www.endswith(f".{root_no_www}"):
+        prefix = host_no_www[: -(len(root_no_www) + 1)]
+        return len([lbl for lbl in prefix.split(".") if lbl])
+    labels = [lbl for lbl in host_no_www.split(".") if lbl]
+    return max(0, len(labels) - 2)
 
 
 def normalize_url(url: str) -> tuple[str, str]:
-    """Strip whitespace and ensure a scheme exists before parsing, returning (raw, parseable)."""
+    """Strip whitespace and default schemeless inputs to https:// while preserving explicit schemes."""
     raw = (url or "").strip()
     if not raw:
         return "", ""
     if raw.startswith("//"):
-        return raw, f"http:{raw}"
-    if "://" not in raw:
-        return raw, f"http://{raw}"
-    return raw, raw
+        return raw, f"https:{raw}"
+    lower = raw.lower()
+    if "://" in raw:
+        return raw, raw
+    if lower.startswith(("javascript:", "data:", "file:", "vbscript:", "about:", "upi:", "mailto:")):
+        return raw, raw
+    return raw, f"https://{raw}"
 
 
 def _safe_urlsplit(parseable_url: str) -> tuple[str, str]:
@@ -125,13 +263,19 @@ def extract_url_signals(url: str) -> ParsedUrlSignals:
     is_ip = _is_ip_address(hostname)
     host_labels = [part for part in hostname.split(".") if part]
     tld = host_labels[-1] if (host_labels and not is_ip) else ""
-    effective_labels = host_labels[1:] if (host_labels and host_labels[0] == "www") else host_labels
-    subdomain_count = 0 if (is_ip or len(effective_labels) <= 2) else len(effective_labels) - 2
+    public_suffix = extract_public_suffix(hostname) if not is_ip else ""
+    registered_root = extract_registered_root(hostname)
+    subdomain_count = _compute_subdomain_count(hostname, registered_root, is_ip)
 
     digit_count = sum(ch.isdigit() for ch in raw_url)
     digit_ratio = round(digit_count / max(len(raw_url), 1), 6)
 
     matched_keywords = tuple(kw for kw in PHISHING_KEYWORDS if kw in lowered_url)
+    hostname_keywords = tuple(kw for kw in PHISHING_KEYWORDS if kw in hostname)
+    is_suspicious_tld = int(
+        (bool(tld) and tld in SUSPICIOUS_TLDS)
+        or (bool(public_suffix) and public_suffix in SUSPICIOUS_TLDS)
+    )
 
     features: dict[str, float] = {
         "url_length": float(len(raw_url)),
@@ -142,7 +286,7 @@ def extract_url_signals(url: str) -> ParsedUrlSignals:
         "has_at_symbol": float(int("@" in raw_url)),
         "is_ip_host": float(int(is_ip)),
         "is_https": float(int(scheme == "https")),
-        "is_suspicious_tld": float(int(tld in SUSPICIOUS_TLDS)),
+        "is_suspicious_tld": float(is_suspicious_tld),
         "digit_ratio": float(digit_ratio),
         "phishing_keyword_count": float(len(matched_keywords)),
     }
@@ -151,6 +295,9 @@ def extract_url_signals(url: str) -> ParsedUrlSignals:
         matched_keywords=matched_keywords,
         tld=tld,
         hostname=hostname,
+        registered_root=registered_root,
+        public_suffix=public_suffix,
+        hostname_keywords=hostname_keywords,
     )
 
 

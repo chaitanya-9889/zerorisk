@@ -54,6 +54,7 @@ class ReportSubmitRequest(BaseModel):
 
     channel: ReportChannel
     content: str = Field(min_length=1, max_length=20000)
+    dom_signals: dict[str, Any] | None = None
 
     @field_validator("channel")
     @classmethod
@@ -69,6 +70,15 @@ class ReportSubmitRequest(BaseModel):
         if not cleaned:
             raise ValueError("Content must not be empty or whitespace.")
         return cleaned
+
+    @field_validator("dom_signals")
+    @classmethod
+    def validate_dom_signals(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if len(value) > 32:
+            raise ValueError("dom_signals contains too many keys.")
+        return value
 
 
 class RiskFeatureResponse(BaseModel):

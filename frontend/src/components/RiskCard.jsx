@@ -38,6 +38,66 @@ const TRACE_STATUS_STYLES = {
   unreachable: 'border-slate-600 bg-slate-800 text-slate-300',
 }
 
+const LAYER3_FEATURE_META = {
+  threat_feed_match: {
+    label: 'Threat Feed Match',
+    badge: 'Layer 3 Threat Intel',
+    badgeClass: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+  },
+  rotating_mirror_pattern: {
+    label: 'Rotating Mirror Domain',
+    badge: 'Layer 3 Threat Intel',
+    badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  },
+  ct_new_certificate: {
+    label: 'Fresh TLS Certificate',
+    badge: 'Layer 3 CT Log',
+    badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  },
+  ct_established_certificate: {
+    label: 'Established TLS Certificate',
+    badge: 'Layer 3 CT Log',
+    badgeClass: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200',
+    showInPanel: false,
+  },
+  domain_age_established: {
+    label: 'Established Domain Age',
+    badge: 'WHOIS Calibration',
+    badgeClass: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200',
+    showInPanel: false,
+  },
+  newly_registered_domain: {
+    label: 'Newly Registered Domain',
+    badge: 'WHOIS Calibration',
+    badgeClass: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+  },
+  whois_unavailable_suspicious_tld: {
+    label: 'Unverified Suspicious TLD',
+    badge: 'WHOIS Calibration',
+    badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  },
+  cross_domain_password_form: {
+    label: 'Cross-Domain Password Form',
+    badge: 'Layer 3 DOM Audit',
+    badgeClass: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+  },
+  hidden_prompt_injection: {
+    label: 'Hidden Prompt Injection',
+    badge: 'Layer 3 DOM Audit',
+    badgeClass: 'border-rose-500/40 bg-rose-500/15 text-rose-200',
+  },
+  suspicious_hidden_iframes: {
+    label: 'Hidden Cross-Origin Iframes',
+    badge: 'Layer 3 DOM Audit',
+    badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  },
+  context_menu_or_paste_blocked: {
+    label: 'Clipboard / Context Blocked',
+    badge: 'Layer 3 DOM Audit',
+    badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-200',
+  },
+}
+
 function parseImageSummary(content) {
   const raw = String(content || '')
   const match = raw.match(/^\[Image\/QR Scan - ([^\]]+)\]\s*(.*)$/s)
@@ -134,6 +194,10 @@ export default function RiskCard({ report, onClose }) {
   const hasUrlIntelFeatures = features.some((f) =>
     String(f.feature_name || '').startsWith('url_'),
   )
+  const layer3Features = features.filter((f) => {
+    const meta = LAYER3_FEATURE_META[f.feature_name]
+    return Boolean(meta && meta.showInPanel !== false)
+  })
   const showUrlIntelPanel = Boolean(urlIntel || hasUrlIntelFeatures)
   const imageSummary = report.channel === 'image' ? parseImageSummary(report.content) : null
   const hasSpoofingAlert = Boolean(
@@ -488,6 +552,39 @@ export default function RiskCard({ report, onClose }) {
               )}
             </div>
           )}
+
+          {layer3Features.length > 0 && (
+            <div
+              data-testid="layer3-intel-panel"
+              className="rounded-xl border border-slate-800 bg-slate-950/70 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-white">
+                    Layer 3 Threat &amp; Certificate Intelligence
+                  </h3>
+                </div>
+                <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-medium text-cyan-300">
+                  {layer3Features.length} signal{layer3Features.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {layer3Features.map((feat) => {
+                  const meta = LAYER3_FEATURE_META[feat.feature_name]
+                  return (
+                    <span
+                      key={feat.id || `${feat.feature_name}-${feat.feature_value}`}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium ${meta.badgeClass}`}
+                    >
+                      <span>{meta.label}:</span>
+                      <span className="font-mono text-[11px]">{feat.feature_value}</span>
+                    </span>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -510,6 +607,7 @@ export default function RiskCard({ report, onClose }) {
               const impact = Number(feature.impact_score || 0)
               const isRiskDriver = impact > 0
               const widthPct = Math.max(8, Math.round((Math.abs(impact) / maxAbsImpact) * 100))
+              const layer3Meta = LAYER3_FEATURE_META[feature.feature_name]
 
               return (
                 <div
@@ -532,6 +630,18 @@ export default function RiskCard({ report, onClose }) {
                         )}
                         {isRiskDriver ? 'Risk Signal' : 'Safe Signal'}
                       </span>
+                      {layer3Meta && (
+                        <>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${layer3Meta.badgeClass}`}
+                          >
+                            {layer3Meta.badge}
+                          </span>
+                          <span className="text-xs font-semibold text-white">
+                            {layer3Meta.label}
+                          </span>
+                        </>
+                      )}
                       <code className="rounded bg-slate-800/90 px-2 py-0.5 text-xs text-cyan-300">
                         {feature.feature_name}
                       </code>

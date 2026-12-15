@@ -127,7 +127,7 @@ def test_quick_scan_is_stateless_and_authenticated(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        lambda host, port, *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
     )
     real_head = httpx.Client.head
     monkeypatch.setattr(
@@ -148,6 +148,11 @@ def test_quick_scan_is_stateless_and_authenticated(monkeypatch: pytest.MonkeyPat
         },
     )
     monkeypatch.setattr("app.routers.reports.verify_with_gemini", lambda **_: None)
+    monkeypatch.setattr(
+        "app.routers.reports.check_threat_feeds",
+        lambda _url: {"matched": False, "sources": [], "match_type": None},
+    )
+    monkeypatch.setattr("app.routers.reports.lookup_ct_certificate_age", lambda _domain: None)
 
     user_ids: list[int] = []
     try:

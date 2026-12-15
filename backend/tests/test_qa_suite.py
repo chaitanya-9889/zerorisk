@@ -86,11 +86,11 @@ def _mock_offline_external_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     def _mock_analyze_url_intel(raw_url: str) -> UrlIntelResult:
         cleaned = (raw_url or "").strip()
         if cleaned.startswith("//"):
-            normalized = f"http:{cleaned}"
+            normalized = f"https:{cleaned}"
         elif "://" in cleaned:
             normalized = cleaned
         else:
-            normalized = f"http://{cleaned}"
+            normalized = f"https://{cleaned}"
         spoof = inspect_domain_spoofing(normalized)
         return UrlIntelResult(
             original_url=normalized,
@@ -141,8 +141,13 @@ def _mock_offline_external_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.lifecycle.get_cached_whois", _mock_get_cached_whois)
     monkeypatch.setattr("app.routers.reports.verify_with_gemini", lambda **_: None)
     monkeypatch.setattr(
+        "app.routers.reports.check_threat_feeds",
+        lambda _url: {"matched": False, "sources": [], "match_type": None},
+    )
+    monkeypatch.setattr("app.routers.reports.lookup_ct_certificate_age", lambda _domain: None)
+    monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        lambda host, port, *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
     )
     real_head = httpx.Client.head
     monkeypatch.setattr(
@@ -548,7 +553,7 @@ def test_whitebox_url_intel_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise all control-flow paths in url_intel.py."""
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: (
+        lambda host, port, *args, **kwargs: (
             [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
             if host != "dead-domain.example"
             else (_ for _ in ()).throw(socket.gaierror("NXDOMAIN"))

@@ -249,6 +249,11 @@ def test_url_layer2_called_only_when_ambiguous(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("app.services.whois_service.whois.whois", fake_whois)
     monkeypatch.setattr("app.routers.reports.verify_with_gemini", fake_verify)
+    monkeypatch.setattr(
+        "app.routers.reports.check_threat_feeds",
+        lambda _url: {"matched": False, "sources": [], "match_type": None},
+    )
+    monkeypatch.setattr("app.routers.reports.lookup_ct_certificate_age", lambda _domain: None)
 
     domain = f"ambig-{suffix}.example"
     user_ids: list[int] = []

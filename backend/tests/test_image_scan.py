@@ -77,7 +77,7 @@ def test_submit_image_valid_png_with_url_intel_and_cleanup(monkeypatch: pytest.M
 
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        lambda host, port, *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
     )
 
     real_head = httpx.Client.head
@@ -430,7 +430,7 @@ def test_submit_image_qr_lookalike_url_triggers_url_intel_without_gemini_urls(
 
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
-        lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+        lambda host, port, *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
     )
     real_head = httpx.Client.head
     monkeypatch.setattr(

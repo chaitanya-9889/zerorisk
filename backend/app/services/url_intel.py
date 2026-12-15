@@ -5,13 +5,21 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import sys
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+REPO_ROOT = str(Path(__file__).resolve().parents[3])
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from ml.features import extract_public_suffix, extract_registered_root  # noqa: E402
 
 from ..schemas.reports import UrlHopResponse, UrlIntelResponse
 
@@ -193,18 +201,25 @@ class UrlIntelResult:
         }
 
 
-def _normalize_input_url(raw_url: str) -> str:
+def _has_explicit_scheme(raw_url: str) -> bool:
+    cleaned = (raw_url or "").strip()
+    lower = cleaned.lower()
+    return (
+        "://" in cleaned
+        or lower.startswith(("javascript:", "data:", "file:", "vbscript:", "about:", "upi:", "mailto:"))
+    )
+
+
+def _normalize_input_url(raw_url: str, default_scheme: str = "https") -> str:
+    """Normalize schemeless URLs to https:// by default while preserving explicit schemes."""
     cleaned = (raw_url or "").strip()
     if not cleaned:
         return ""
     if cleaned.startswith("//"):
-        return f"http:{cleaned}"
-    lower = cleaned.lower()
-    if "://" in cleaned:
+        return f"{default_scheme}:{cleaned}"
+    if _has_explicit_scheme(cleaned):
         return cleaned
-    if lower.startswith(("javascript:", "data:", "file:", "vbscript:", "about:", "upi:", "mailto:")):
-        return cleaned
-    return f"http://{cleaned}"
+    return f"{default_scheme}://{cleaned}"
 
 
 def _extract_host_port_scheme(url: str) -> tuple[str, str, int | None]:
@@ -290,24 +305,8 @@ def _is_shortener_host(host: str) -> bool:
 
 
 def _extract_registered_root(domain: str) -> str:
-    """Approximate eTLD+1 root domain while handling multi-part Indian/global suffixes."""
-    cleaned = domain.lower().strip(".")
-    if cleaned.startswith("www."):
-        cleaned = cleaned[4:]
-    try:
-        ipaddress.ip_address(cleaned)
-        return cleaned
-    except ValueError:
-        pass
-
-    labels = [lbl for lbl in cleaned.split(".") if lbl]
-    if len(labels) <= 2:
-        return ".".join(labels)
-
-    tail_two = ".".join(labels[-2:])
-    if tail_two in MULTI_PART_PUBLIC_SUFFIXES and len(labels) >= 3:
-        return ".".join(labels[-3:])
-    return tail_two
+    """Resolve eTLD+1 registered root domain via Public Suffix List with safe fallback."""
+    return extract_registered_root(domain)
 
 
 def _decode_punycode_domain(host: str) -> tuple[str, bool, bool]:
@@ -540,17 +539,21 @@ def inspect_domain_spoofing(url: str) -> DomainInspection:
     has_mixed_script = _detect_mixed_script(decoded_host)
     registered_root = _extract_registered_root(raw_host)
 
-    # Extract domain labels excluding the public TLD suffix so TLDs never trigger matches.
-    root_labels = registered_root.split(".")
+    # Extract domain labels excluding the PSL public suffix so TLDs never trigger matches.
     non_tld_host_part = decoded_host
-    if len(root_labels) >= 2:
-        suffix = (
-            ".".join(root_labels[-2:])
-            if ".".join(root_labels[-2:]) in MULTI_PART_PUBLIC_SUFFIXES
-            else root_labels[-1]
-        )
-        if decoded_host.endswith(f".{suffix}"):
-            non_tld_host_part = decoded_host[: -(len(suffix) + 1)]
+    suffix = extract_public_suffix(decoded_host)
+    if suffix and decoded_host.endswith(f".{suffix}"):
+        non_tld_host_part = decoded_host[: -(len(suffix) + 1)]
+    else:
+        root_labels = registered_root.split(".")
+        if len(root_labels) >= 2:
+            fallback_suffix = (
+                ".".join(root_labels[-2:])
+                if ".".join(root_labels[-2:]) in MULTI_PART_PUBLIC_SUFFIXES
+                else root_labels[-1]
+            )
+            if decoded_host.endswith(f".{fallback_suffix}"):
+                non_tld_host_part = decoded_host[: -(len(fallback_suffix) + 1)]
 
     tokens: list[str] = []
     seen_tokens: set[str] = set()
@@ -603,34 +606,26 @@ def inspect_domain_spoofing(url: str) -> DomainInspection:
     )
 
 
-def analyze_url_intel(url: str) -> UrlIntelResult:
-    """Safely trace up to 5 HEAD redirects with SSRF protection and inspect domain spoofing."""
-    normalized = _normalize_input_url(url)
-    if not normalized:
-        return UrlIntelResult(
-            original_url="",
-            final_url="",
-            redirect_count=0,
-            hop_chain=[],
-            is_shortener=False,
-            trace_status="unreachable",
-        )
+def _trace_redirect_hops(
+    start_url: str,
+    deadline: float,
+) -> tuple[str, list[dict[str, Any]], int, bool, str, bool]:
+    """Trace up to MAX_REDIRECT_HOPS using HEAD requests with SSRF guard.
 
-    _, orig_host, _ = _extract_host_port_scheme(normalized)
+    Returns (final_url, hop_chain, redirect_count, is_shortener, trace_status, hop0_connect_error).
+    """
+    _, orig_host, _ = _extract_host_port_scheme(start_url)
     is_shortener = _is_shortener_host(orig_host)
-
     hop_chain: list[dict[str, Any]] = []
-    seen_hosts: list[str] = [orig_host] if orig_host else []
-    current_url = normalized
-    final_url = normalized
+    current_url = start_url
+    final_url = start_url
     redirect_count = 0
     trace_status = "ok"
-
-    deadline = time.monotonic() + TOTAL_TRACE_BUDGET_SECONDS
+    hop0_connect_error = False
 
     try:
         with httpx.Client(follow_redirects=False) as client:
-            for _ in range(MAX_REDIRECT_HOPS):
+            for hop_idx in range(MAX_REDIRECT_HOPS):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     trace_status = "timeout"
@@ -650,6 +645,8 @@ def analyze_url_intel(url: str) -> UrlIntelResult:
                     final_url = current_url
                     break
                 except httpx.RequestError:
+                    if hop_idx == 0:
+                        hop0_connect_error = True
                     trace_status = "unreachable"
                     final_url = current_url
                     break
@@ -661,10 +658,8 @@ def analyze_url_intel(url: str) -> UrlIntelResult:
                 if response.status_code in REDIRECT_STATUS_CODES and location and location.strip():
                     next_url = urljoin(current_url, location.strip())
                     _, next_host, _ = _extract_host_port_scheme(next_url)
-                    if next_host:
-                        seen_hosts.append(next_host)
-                        if _is_shortener_host(next_host):
-                            is_shortener = True
+                    if next_host and _is_shortener_host(next_host):
+                        is_shortener = True
                     redirect_count += 1
                     current_url = next_url
                     final_url = next_url
@@ -676,6 +671,45 @@ def analyze_url_intel(url: str) -> UrlIntelResult:
                 trace_status = "max_hops_reached"
     except Exception:
         trace_status = "unreachable"
+
+    return final_url, hop_chain, redirect_count, is_shortener, trace_status, hop0_connect_error
+
+
+def analyze_url_intel(url: str) -> UrlIntelResult:
+    """Safely trace up to 5 HEAD redirects with SSRF protection and inspect domain spoofing."""
+    raw_cleaned = (url or "").strip()
+    is_schemeless = bool(raw_cleaned) and not _has_explicit_scheme(raw_cleaned)
+    normalized = _normalize_input_url(raw_cleaned, default_scheme="https")
+    if not normalized:
+        return UrlIntelResult(
+            original_url="",
+            final_url="",
+            redirect_count=0,
+            hop_chain=[],
+            is_shortener=False,
+            trace_status="unreachable",
+        )
+
+    deadline = time.monotonic() + TOTAL_TRACE_BUDGET_SECONDS
+    final_url, hop_chain, redirect_count, is_shortener, trace_status, hop0_connect_error = (
+        _trace_redirect_hops(normalized, deadline)
+    )
+
+    # For schemeless input, probe https:// first and fall back to http:// only on connection/TLS error.
+    if is_schemeless and hop0_connect_error and (deadline - time.monotonic()) > 0.1:
+        http_candidate = _normalize_input_url(raw_cleaned, default_scheme="http")
+        fb_final, fb_hops, fb_redir, fb_shortener, fb_status, _ = _trace_redirect_hops(
+            http_candidate, deadline
+        )
+        if fb_hops:
+            normalized = http_candidate
+            final_url = fb_final
+            hop_chain = fb_hops
+            redirect_count = fb_redir
+            is_shortener = fb_shortener
+            trace_status = fb_status
+
+    _, orig_host, _ = _extract_host_port_scheme(normalized)
 
     orig_insp = inspect_domain_spoofing(normalized)
     final_insp = inspect_domain_spoofing(final_url) if final_url != normalized else orig_insp
@@ -903,7 +937,7 @@ def reconstruct_url_intel_from_features(
             final_url = final_match.group(1)
         for hop_url, hop_code in re.findall(r"(https?://\S+?)\s+\((\d{3})\)", desc):
             hop_chain.append(UrlHopResponse(url=hop_url, status_code=int(hop_code)))
-        if not base_url and hop_chain:
+        if hop_chain:
             base_url = hop_chain[0].url
         if not final_url and hop_chain:
             final_url = hop_chain[-1].url

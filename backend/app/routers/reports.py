@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,7 @@ REPO_ROOT = str(Path(__file__).resolve().parents[3])
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+from ml.features import ParsedUrlSignals, extract_registered_root, extract_url_signals  # noqa: E402
 from ml.predictor import predict_text, predict_url  # noqa: E402
 
 from ..core.security import get_current_user  # noqa: E402
@@ -44,6 +46,13 @@ from ..services.clustering import (  # noqa: E402
 )
 from ..services.lifecycle import build_report_detail_response  # noqa: E402
 from ..services.qr_decoder import decode_qr_payloads  # noqa: E402
+from ..services.threat_intel import (  # noqa: E402
+    build_ct_feature,
+    build_layer3_threat_feature,
+    check_threat_feeds,
+    evaluate_dom_signals,
+    lookup_ct_certificate_age,
+)
 from ..services.url_intel import (  # noqa: E402
     UrlIntelResult,
     analyze_url_intel,
@@ -57,16 +66,154 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 
 URL_AMBIGUOUS_LOW = 25
 URL_AMBIGUOUS_HIGH = 75
+MATURE_DOMAIN_AGE_DAYS = 365
+YOUNG_MIRROR_AGE_DAYS = 90
+_ROTATING_MIRROR_SLD_RE = re.compile(r"^[a-z0-9]{3,14}$")
 ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
 MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
 IMAGE_READ_CHUNK_BYTES = 64 * 1024
 
 
-def _should_invoke_layer2(channel: ReportChannel, layer1_score: int) -> bool:
-    """Run Layer 2 semantic verification on all SMS/email reports and ambiguous URLs."""
+def _is_clean_same_domain_upgrade(intel: UrlIntelResult | None) -> bool:
+    """Return True when HTTP upgraded cleanly to HTTPS on the exact same registered root domain."""
+    if intel is None or intel.redirect_count <= 0 or not intel.final_url:
+        return False
+    if intel.trace_status not in ("ok", "max_hops_reached") or intel.is_shortener:
+        return False
+    if intel.lookalike_brands or intel.has_punycode or intel.has_mixed_script:
+        return False
+    orig_lower = (intel.original_url or "").strip().lower()
+    final_lower = (intel.final_url or "").strip().lower()
+    if not (orig_lower.startswith("http://") and final_lower.startswith("https://")):
+        return False
+
+    orig_root = extract_registered_root(intel.original_url)
+    if not orig_root:
+        return False
+    urls_to_check = [*(h.get("url", "") for h in intel.hop_chain), intel.final_url]
+    return all(extract_registered_root(u) == orig_root for u in urls_to_check if u)
+
+
+def _has_cross_domain_redirect(intel: UrlIntelResult | None) -> bool:
+    """Return True when a traced redirect crossed into a different registered root domain."""
+    if intel is None or intel.redirect_count <= 0 or not intel.final_url:
+        return False
+    orig_root = extract_registered_root(intel.original_url)
+    final_root = extract_registered_root(intel.final_url)
+    if not orig_root or not final_root:
+        return intel.final_url != intel.original_url
+    return orig_root != final_root
+
+
+def _is_clean_infrastructure(
+    orig_signals: ParsedUrlSignals,
+    final_signals: ParsedUrlSignals,
+    url_intel: UrlIntelResult | None,
+    *,
+    threat_feed_matched: bool,
+    dom_feats: list[dict],
+) -> bool:
+    """Return True when URL uses HTTPS without hostname keyword stuffing, bad TLDs, spoofing, or feeds."""
+    if threat_feed_matched:
+        return False
+    if any(f.get("feature_name") in ("cross_domain_password_form", "hidden_prompt_injection") for f in dom_feats):
+        return False
+    if _has_cross_domain_redirect(url_intel):
+        return False
+
+    same_domain_upgrade = _is_clean_same_domain_upgrade(url_intel)
+    if final_signals.features.get("is_https", 0.0) != 1.0:
+        return False
+    if orig_signals.features.get("is_https", 0.0) != 1.0 and not same_domain_upgrade:
+        return False
+
+    for sig in (orig_signals, final_signals):
+        if sig.features.get("is_suspicious_tld", 0.0) != 0.0:
+            return False
+        if sig.features.get("is_ip_host", 0.0) != 0.0:
+            return False
+        if sig.features.get("has_at_symbol", 0.0) != 0.0:
+            return False
+        # Path terms like /login, /portal, or /courses are benign; inspect hostname keywords only.
+        if sig.hostname_keywords:
+            return False
+
+    if url_intel is not None and (
+        url_intel.trace_status == "blocked_private_ip"
+        or url_intel.is_shortener
+        or url_intel.has_punycode
+        or url_intel.has_mixed_script
+        or bool(url_intel.lookalike_brands)
+    ):
+        return False
+
+    return True
+
+
+def _detect_rotating_mirror_root(
+    orig_signals: ParsedUrlSignals,
+    final_signals: ParsedUrlSignals,
+    whois_resp: WhoisResponse | None,
+    ct_info: dict[str, object] | None,
+) -> str | None:
+    """Detect short digit-bearing disposable mirror domains paired with young/unverified registration."""
+    candidate_root = final_signals.registered_root or orig_signals.registered_root
+    if not candidate_root or "." not in candidate_root:
+        return None
+    sld = candidate_root.split(".", 1)[0].lower()
+    if not _ROTATING_MIRROR_SLD_RE.fullmatch(sld):
+        return None
+    digit_count = sum(ch.isdigit() for ch in sld)
+    alpha_count = sum(ch.isalpha() for ch in sld)
+    if alpha_count < 2 or not (1 <= digit_count <= 4):
+        return None
+    if not re.search(r"[a-z]\d|\d[a-z]", sld):
+        return None
+
+    whois_age = whois_resp.domain_age_days if whois_resp is not None else None
+    raw_ct_age = ct_info.get("cert_age_days") if ct_info is not None else None
+    ct_age = int(raw_ct_age) if raw_ct_age is not None else None
+    whois_unavailable = (
+        whois_resp is None
+        or whois_resp.status == FALLBACK_STATUS
+        or whois_age is None
+    )
+    has_young_whois = whois_age is not None and whois_age < YOUNG_MIRROR_AGE_DAYS
+    has_fresh_ct = ct_age is not None and ct_age < YOUNG_MIRROR_AGE_DAYS
+    unverified_age = whois_unavailable and (ct_age is None or ct_age < YOUNG_MIRROR_AGE_DAYS)
+
+    if has_young_whois or has_fresh_ct or unverified_age:
+        return candidate_root
+    return None
+
+
+def _should_invoke_layer2(
+    channel: ReportChannel,
+    layer1_score: int,
+    *,
+    clean_infra: bool = False,
+    domain_age_days: int | None = None,
+    has_suspicious_tld: bool = False,
+    has_cross_domain_redirect: bool = False,
+    rotating_mirror_hit: bool = False,
+) -> bool:
+    """Run Layer 2 on SMS/email, ambiguous URLs, high-score clean contradictions, or low-score suspicion."""
     if channel in (ReportChannel.SMS, ReportChannel.EMAIL):
         return True
-    return URL_AMBIGUOUS_LOW <= layer1_score <= URL_AMBIGUOUS_HIGH
+    if URL_AMBIGUOUS_LOW <= layer1_score <= URL_AMBIGUOUS_HIGH:
+        return True
+    # High-score contradiction: lexical ML >= 76 on a mature >= 365d clean HTTPS domain.
+    if layer1_score > URL_AMBIGUOUS_HIGH and clean_infra and domain_age_days is not None and domain_age_days >= MATURE_DOMAIN_AGE_DAYS:
+        return True
+    # Low-score suspicion: lexical ML < 25 alongside suspicious TLD, young domain, cross redirect, or mirror.
+    if layer1_score < URL_AMBIGUOUS_LOW and (
+        has_suspicious_tld
+        or (domain_age_days is not None and domain_age_days < YOUNG_MIRROR_AGE_DAYS)
+        or has_cross_domain_redirect
+        or rotating_mirror_hit
+    ):
+        return True
+    return False
 
 
 def _compute_hybrid_score(layer1_score: int, ai_result: AIVerificationResult | None) -> float:
@@ -79,9 +226,10 @@ def _compute_hybrid_score(layer1_score: int, ai_result: AIVerificationResult | N
 
 
 def _analyze_url_with_redirects(raw_url: str) -> tuple[int, list[dict], UrlIntelResult]:
-    """Run safe redirect unwrapping, Punycode/lookalike inspection, and Layer 1 URL ML scoring."""
+    """Run safe redirect unwrapping, schemeless HTTPS probing, and Layer 1 URL ML scoring."""
     intel = analyze_url_intel(raw_url)
-    orig_pred = predict_url(raw_url)
+    entry_url = intel.original_url or raw_url
+    orig_pred = predict_url(entry_url)
     best_score = int(orig_pred["risk_score"])
     best_features = list(orig_pred["top_features"])
 
@@ -93,7 +241,11 @@ def _analyze_url_with_redirects(raw_url: str) -> tuple[int, list[dict], UrlIntel
         try:
             final_pred = predict_url(intel.final_url)
             final_score = int(final_pred["risk_score"])
-            if final_score > best_score:
+            if _is_clean_same_domain_upgrade(intel):
+                # Same-domain http->https upgrade trusts the upgraded https:// target directly.
+                best_score = final_score
+                best_features = list(final_pred["top_features"])
+            elif final_score > best_score:
                 best_score = final_score
                 best_features = list(final_pred["top_features"])
         except ValueError:
@@ -108,8 +260,9 @@ def _build_report_features(
     ai_result: AIVerificationResult | ImageVerificationResult | None,
     whois_feature: RiskFeature | None,
     url_intel_features: list[dict] | None = None,
+    layer3_features: list[dict] | None = None,
 ) -> list[RiskFeature]:
-    """Assemble persisted RiskFeature rows combining Layer 2 semantics, URL intel, Layer 1 ML, and WHOIS."""
+    """Assemble RiskFeature rows from Layer 2 semantics, Layer 3 intel, URL intel, Layer 1 ML, and WHOIS."""
     rows: list[RiskFeature] = []
 
     if ai_result is not None:
@@ -139,6 +292,16 @@ def _build_report_features(
         layer1_cap = 2
     else:
         layer1_cap = len(layer1_features)
+
+    for item in (layer3_features or []):
+        rows.append(
+            RiskFeature(
+                feature_name=str(item["feature_name"])[:120],
+                feature_value=str(item["feature_value"])[:255],
+                impact_score=float(item["impact_score"]),
+                description=str(item["description"]),
+            )
+        )
 
     for item in (url_intel_features or []):
         rows.append(
@@ -206,14 +369,31 @@ def _run_text_or_url_pipeline(
     db: Session,
     channel: ReportChannel,
     content: str,
+    dom_signals: dict[str, object] | None = None,
 ) -> tuple[float, list[RiskFeature], WhoisResponse | None, UrlIntelResult | None]:
-    """Run Layer 1 ML, URL redirect/spoofing intel, cached WHOIS, and optional Layer 2 Gemini."""
+    """Run Layer 1 ML, URL intel, WHOIS, gated Layer 3/CT checks, calibration, and Layer 2 Gemini."""
     url_intel_result: UrlIntelResult | None = None
     url_intel_features: list[dict] = []
+    layer3_features: list[dict] = []
+    whois_target = content
+    ssrf_only_blocked = False
+    threat_feed_matched = False
+    clean_infra = False
+    whois_age: int | None = None
+    ct_info: dict[str, object] | None = None
+    has_suspicious_tld = False
+    cross_domain_redirect = False
+    rotating_mirror_root: str | None = None
+    ct_boost = 0.0
+    dom_feats: list[dict] = []
+    dom_boost = 0.0
+    orig_signals: ParsedUrlSignals | None = None
+    final_signals: ParsedUrlSignals | None = None
 
     if channel == ReportChannel.URL:
         layer1_score, layer1_features, url_intel_result = _analyze_url_with_redirects(content)
         url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        entry_url = url_intel_result.original_url or content
         whois_target = (
             url_intel_result.final_url
             if (
@@ -221,40 +401,212 @@ def _run_text_or_url_pipeline(
                 and url_intel_result.final_url != url_intel_result.original_url
                 and url_intel_result.trace_status != "blocked_private_ip"
             )
-            else content
+            else entry_url
         )
-        if (
+        orig_signals = extract_url_signals(entry_url)
+        final_signals = extract_url_signals(whois_target) if whois_target != entry_url else orig_signals
+        has_suspicious_tld = bool(
+            orig_signals.features.get("is_suspicious_tld", 0.0) == 1.0
+            or final_signals.features.get("is_suspicious_tld", 0.0) == 1.0
+        )
+        cross_domain_redirect = _has_cross_domain_redirect(url_intel_result)
+        ssrf_only_blocked = (
             url_intel_result.trace_status == "blocked_private_ip"
             and url_intel_result.final_url == url_intel_result.original_url
-        ):
+        )
+        if ssrf_only_blocked:
             whois_resp = None
         else:
             try:
                 whois_resp = lookup_whois(db, whois_target)
             except ValueError:
                 whois_resp = None
+
+            feed_result = check_threat_feeds(whois_target)
+            if not feed_result.get("matched") and whois_target != entry_url:
+                feed_result = check_threat_feeds(entry_url)
+            feed_feat = build_layer3_threat_feature(feed_result)
+            if feed_feat is not None:
+                layer3_features.append(feed_feat)
+                threat_feed_matched = True
+
+        whois_age = (
+            whois_resp.domain_age_days
+            if whois_resp is not None and whois_resp.status != FALLBACK_STATUS
+            else None
+        )
+
+        if dom_signals:
+            dom_feats, dom_boost = evaluate_dom_signals(dom_signals)
+            if dom_feats:
+                layer3_features.extend(dom_feats)
+
+        # Confidence-gated CT log fallback when WHOIS is unavailable or borderline score lacks age.
+        if not ssrf_only_blocked:
+            whois_unavailable = whois_resp is None or whois_resp.status == FALLBACK_STATUS
+            domain_age_missing = whois_resp is None or whois_resp.domain_age_days is None
+            pre_ct_floor = max(
+                float(layer1_score),
+                float(compute_url_intel_floor_score(url_intel_result)),
+            )
+            is_borderline_missing_age = 25.0 <= pre_ct_floor <= 75.0 and domain_age_missing
+            if whois_unavailable or is_borderline_missing_age:
+                ct_info = lookup_ct_certificate_age(whois_target)
+                ct_feat, ct_boost = build_ct_feature(ct_info)
+                if ct_feat is not None:
+                    layer3_features.append(ct_feat)
+
+            clean_infra = _is_clean_infrastructure(
+                orig_signals,
+                final_signals,
+                url_intel_result,
+                threat_feed_matched=threat_feed_matched,
+                dom_feats=dom_feats,
+            )
+            rotating_mirror_root = _detect_rotating_mirror_root(
+                orig_signals,
+                final_signals,
+                whois_resp,
+                ct_info,
+            )
+            if rotating_mirror_root is not None:
+                layer3_features.append(
+                    {
+                        "feature_name": "rotating_mirror_pattern",
+                        "feature_value": rotating_mirror_root[:255],
+                        "impact_score": 0.6,
+                        "description": (
+                            f"Short digit-patterned root domain '{rotating_mirror_root}' paired with "
+                            "young or unverified registration matches disposable rotating mirror patterns."
+                        ),
+                    }
+                )
     else:
         prediction = predict_text(content)
         layer1_score = int(prediction["risk_score"])
         layer1_features = list(prediction["top_features"])
         whois_resp = None
 
+    raw_layer1_score = layer1_score
     ai_result: AIVerificationResult | None = None
-    if _should_invoke_layer2(channel, layer1_score):
+    if _should_invoke_layer2(
+        channel,
+        raw_layer1_score,
+        clean_infra=clean_infra,
+        domain_age_days=whois_age,
+        has_suspicious_tld=has_suspicious_tld,
+        has_cross_domain_redirect=cross_domain_redirect,
+        rotating_mirror_hit=bool(rotating_mirror_root),
+    ):
         if channel == ReportChannel.URL:
-            ai_result = verify_with_gemini(
-                channel=channel.value,
-                content=content,
-                layer1_score=layer1_score,
-                layer1_features=layer1_features,
-                whois_resp=whois_resp,
-                url_intel=url_intel_result,
-            )
+            extra_ai_signals: list[str] = []
+            if clean_infra and whois_age is not None and whois_age >= MATURE_DOMAIN_AGE_DAYS:
+                extra_ai_signals.append("clean_mature_https_domain_contradiction")
+            if rotating_mirror_root:
+                extra_ai_signals.append(f"rotating_mirror_pattern={rotating_mirror_root}")
+            if ct_info and ct_info.get("cert_age_days") is not None:
+                extra_ai_signals.append(f"ct_cert_age_days={ct_info['cert_age_days']}")
+            gemini_kwargs: dict[str, object] = {
+                "channel": channel.value,
+                "content": whois_target,
+                "layer1_score": raw_layer1_score,
+                "layer1_features": layer1_features,
+                "whois_resp": whois_resp,
+                "url_intel": url_intel_result,
+            }
+            if extra_ai_signals:
+                gemini_kwargs["extra_signals"] = extra_ai_signals
+            ai_result = verify_with_gemini(**gemini_kwargs)
         else:
             ai_result = verify_with_gemini(
                 channel=channel.value,
                 content=content,
             )
+
+    clean_contradiction_trusted_ai = (
+        channel == ReportChannel.URL
+        and ai_result is not None
+        and clean_infra
+        and raw_layer1_score > URL_AMBIGUOUS_HIGH
+        and ai_result.risk_score <= 25
+    )
+    if clean_contradiction_trusted_ai and ai_result is not None:
+        final_score = float(ai_result.risk_score)
+    else:
+        final_score = _compute_hybrid_score(raw_layer1_score, ai_result)
+
+    if url_intel_result is not None:
+        final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
+    if threat_feed_matched:
+        final_score = max(final_score, 90.0)
+    if ct_boost > 0:
+        final_score = min(100.0, final_score + ct_boost)
+
+    # Deterministic WHOIS domain-age & suspicious-TLD calibration.
+    if channel == ReportChannel.URL and not ssrf_only_blocked:
+        ai_high_alarm = ai_result is not None and ai_result.risk_score >= 70
+        if (
+            clean_infra
+            and whois_age is not None
+            and whois_age >= MATURE_DOMAIN_AGE_DAYS
+            and not ai_high_alarm
+        ):
+            discount = 35.0 if whois_age >= 1095 else 15.0
+            if ai_result is None or ai_result.risk_score > 25:
+                final_score = max(0.0, final_score - discount)
+            domain_label = whois_resp.domain if whois_resp is not None else "domain"
+            years_approx = round(whois_age / 365.0, 1)
+            layer3_features.append(
+                {
+                    "feature_name": "domain_age_established",
+                    "feature_value": f"{whois_age} days ({years_approx} yrs)",
+                    "impact_score": -0.85,
+                    "description": (
+                        f"Domain '{domain_label}' has established registration history "
+                        f"({whois_age} days / {years_approx} years) with clean HTTPS infrastructure."
+                    ),
+                }
+            )
+        elif whois_age is not None and whois_age < 30:
+            final_score = min(100.0, final_score + 20.0)
+            domain_label = whois_resp.domain if whois_resp is not None else "domain"
+            layer3_features.append(
+                {
+                    "feature_name": "newly_registered_domain",
+                    "feature_value": f"{whois_age} days",
+                    "impact_score": 0.75,
+                    "description": (
+                        f"WHOIS calibration: domain '{domain_label}' was registered {whois_age} "
+                        "day(s) ago (under 30 days)."
+                    ),
+                }
+            )
+        elif whois_age is None and ct_info is None and has_suspicious_tld:
+            final_score = min(100.0, final_score + 15.0)
+            tld_label = (
+                (final_signals.tld if final_signals else "")
+                or (orig_signals.tld if orig_signals else "")
+                or "unknown"
+            )
+            layer3_features.append(
+                {
+                    "feature_name": "whois_unavailable_suspicious_tld",
+                    "feature_value": f".{tld_label}",
+                    "impact_score": 0.55,
+                    "description": (
+                        f"WHOIS and Certificate Transparency age could not be confirmed for "
+                        f"high-abuse TLD '.{tld_label}'."
+                    ),
+                }
+            )
+
+    if rotating_mirror_root is not None:
+        mirror_floor = 45.0 if has_suspicious_tld else 35.0
+        final_score = max(final_score, mirror_floor)
+    if dom_boost > 0:
+        final_score = min(100.0, max(0.0, final_score + dom_boost))
+
+    final_score = max(0.0, min(100.0, final_score))
 
     whois_feature = _build_whois_feature(whois_resp) if channel == ReportChannel.URL else None
     features = _build_report_features(
@@ -263,11 +615,8 @@ def _run_text_or_url_pipeline(
         ai_result=ai_result,
         whois_feature=whois_feature,
         url_intel_features=url_intel_features,
+        layer3_features=layer3_features,
     )
-
-    final_score = _compute_hybrid_score(layer1_score, ai_result)
-    if url_intel_result is not None:
-        final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
 
     return final_score, features, whois_resp, url_intel_result
 
@@ -291,6 +640,7 @@ def quick_scan_report(
         db=db,
         channel=payload.channel,
         content=payload.content,
+        dom_signals=payload.dom_signals,
     )
     ordered_features = sorted(features, key=lambda item: float(item.impact_score), reverse=True)
     serialized_features = [
@@ -379,6 +729,7 @@ def submit_report(
         db=db,
         channel=payload.channel,
         content=payload.content,
+        dom_signals=payload.dom_signals,
     )
     return _persist_scored_report(
         db=db,

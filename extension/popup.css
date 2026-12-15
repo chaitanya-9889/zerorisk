@@ -168,6 +168,11 @@ body {
   border: 1px solid #334155;
 }
 
+.btn-secondary:hover:not(:disabled) {
+  background: #334155;
+  color: #ffffff;
+}
+
 .btn-danger {
   background: rgba(244, 63, 94, 0.16);
   color: #fda4af;
@@ -283,6 +288,12 @@ body {
   border-color: rgba(245, 158, 11, 0.4);
   background: rgba(245, 158, 11, 0.12);
   color: #fde68a;
+}
+
+.info-badge-danger {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
 }
 
 .flags-list {

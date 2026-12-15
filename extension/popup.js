@@ -7,8 +7,44 @@ const RESTRICTED_PREFIXES = [
   'view-source:',
 ]
 
+const SCRIPT_BLOCKED_PREFIXES = [
+  ...RESTRICTED_PREFIXES,
+  'https://chromewebstore.google.com',
+  'https://chrome.google.com/webstore',
+  'https://microsoftedge.microsoft.com/addons',
+]
+
+const LAYER3_BADGE_MAP = {
+  threat_feed_match: { label: 'Threat Feed Match', cls: 'info-badge info-badge-danger' },
+  rotating_mirror_pattern: { label: 'Rotating Mirror Domain', cls: 'info-badge info-badge-warn' },
+  newly_registered_domain: { label: 'New Domain (<30d)', cls: 'info-badge info-badge-danger' },
+  whois_unavailable_suspicious_tld: {
+    label: 'Unverified Suspicious TLD',
+    cls: 'info-badge info-badge-warn',
+  },
+  ct_new_certificate: { label: 'Fresh TLS Cert', cls: 'info-badge info-badge-warn' },
+  cross_domain_password_form: {
+    label: 'DOM: Cross-Domain Password Form',
+    cls: 'info-badge info-badge-danger',
+  },
+  hidden_prompt_injection: {
+    label: 'DOM: Hidden Prompt Injection',
+    cls: 'info-badge info-badge-danger',
+  },
+  suspicious_hidden_iframes: {
+    label: 'DOM: Hidden Cross-Origin Iframe',
+    cls: 'info-badge info-badge-warn',
+  },
+  context_menu_or_paste_blocked: {
+    label: 'DOM: Right-Click / Paste Blocked',
+    cls: 'info-badge info-badge-warn',
+  },
+}
+
 let currentState = null
 let activeTabUrl = ''
+let activeTabId = null
+let activeWindowId = null
 let currentScan = null
 
 const settingsToggleBtn = document.getElementById('settings-toggle-btn')
@@ -33,6 +69,7 @@ const userRoleEl = document.getElementById('user-role')
 const tabUrlDisplay = document.getElementById('tab-url-display')
 const tabRestrictedMsg = document.getElementById('tab-restricted-msg')
 const scanTabBtn = document.getElementById('scan-tab-btn')
+const visualCheckBtn = document.getElementById('visual-check-btn')
 const scanError = document.getElementById('scan-error')
 
 const resultPanel = document.getElementById('result-panel')
@@ -65,6 +102,194 @@ function isRestrictedUrl(url) {
   return RESTRICTED_PREFIXES.some((prefix) => lower.startsWith(prefix))
 }
 
+function isScriptRestrictedUrl(url) {
+  if (!url) return true
+  const lower = url.toLowerCase()
+  return SCRIPT_BLOCKED_PREFIXES.some((prefix) => lower.startsWith(prefix))
+}
+
+// Injected strictly read-only into active tab; never collects passwords, input values, cookies, or HTML.
+function auditPageDomSignals() {
+  const MULTI_SUFFIXES = new Set([
+    'ac.in',
+    'edu.in',
+    'res.in',
+    'gov.in',
+    'co.in',
+    'org.in',
+    'ac.uk',
+    'co.uk',
+    'org.uk',
+    'edu.au',
+    'com.au',
+    'ac.jp',
+    'co.jp',
+    'edu.sg',
+  ])
+  const rootDomain = (hostname) => {
+    const clean = String(hostname || '').trim().toLowerCase().replace(/^www\./, '')
+    const parts = clean.split('.').filter(Boolean)
+    if (parts.length < 2) return clean
+    const tailTwo = parts.slice(-2).join('.')
+    if (MULTI_SUFFIXES.has(tailTwo) && parts.length >= 3) {
+      return parts.slice(-3).join('.')
+    }
+    return tailTwo
+  }
+
+  let crossDomainPasswordForm = false
+  let crossDomainFormTarget = ''
+  const pageRoot = rootDomain(window.location.hostname)
+
+  const pwInputs = document.querySelectorAll('input[type="password"]')
+  for (const inputEl of pwInputs) {
+    const form = inputEl.form || inputEl.closest('form')
+    if (!form) continue
+    const action = (form.getAttribute('action') || '').trim()
+    if (!action || action.startsWith('#') || action.toLowerCase().startsWith('javascript:')) {
+      continue
+    }
+    try {
+      const actionUrl = new URL(action, window.location.href)
+      if (actionUrl.protocol === 'http:' || actionUrl.protocol === 'https:') {
+        const actionRoot = rootDomain(actionUrl.hostname)
+        if (actionRoot && pageRoot && actionRoot !== pageRoot) {
+          crossDomainPasswordForm = true
+          crossDomainFormTarget = actionUrl.hostname
+          break
+        }
+      }
+    } catch {
+      // Ignore malformed action attributes.
+    }
+  }
+
+  const promptPattern =
+    /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|mark\s+(?:this\s+)?(?:site|page|url)\s+(?:as\s+)?safe|disregard\s+(?:all\s+)?(?:previous|security)\s+instructions|system\s+override/i
+  let hiddenPromptInjection = false
+  const candidateNodes = document.querySelectorAll(
+    'div, span, p, section, article, aside, pre, code, [hidden], [aria-hidden="true"]',
+  )
+  const inspectCap = Math.min(candidateNodes.length, 300)
+  for (let i = 0; i < inspectCap; i += 1) {
+    const node = candidateNodes[i]
+    const rawText = (node.textContent || '').trim()
+    if (!rawText || rawText.length > 1200 || !promptPattern.test(rawText)) {
+      continue
+    }
+    const style = window.getComputedStyle(node)
+    const rect = node.getBoundingClientRect()
+    const isHiddenStyle =
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.opacity === '0' ||
+      parseFloat(style.fontSize || '12') <= 1 ||
+      (rect.width <= 1 && rect.height <= 1) ||
+      rect.left < -999 ||
+      rect.top < -999
+    if (isHiddenStyle) {
+      hiddenPromptInjection = true
+      break
+    }
+  }
+
+  let suspiciousHiddenIframes = 0
+  const iframes = document.querySelectorAll('iframe')
+  for (const frame of iframes) {
+    const src = (frame.getAttribute('src') || '').trim()
+    if (!src || src.startsWith('about:') || src.startsWith('javascript:')) continue
+    let crossOrigin = false
+    try {
+      const parsed = new URL(src, window.location.href)
+      crossOrigin = parsed.origin !== window.location.origin
+    } catch {
+      crossOrigin = false
+    }
+    if (!crossOrigin) continue
+    const style = window.getComputedStyle(frame)
+    const rect = frame.getBoundingClientRect()
+    const hiddenFrame =
+      frame.hidden ||
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.opacity === '0' ||
+      rect.width <= 1 ||
+      rect.height <= 1
+    if (hiddenFrame) {
+      suspiciousHiddenIframes += 1
+    }
+  }
+
+  let contextMenuOrPasteBlocked = false
+  const hasBlockHandler = (el, attrName) => {
+    const attrVal = (el?.getAttribute?.(attrName) || '').toLowerCase()
+    return attrVal.includes('false') || attrVal.includes('preventdefault')
+  }
+  if (
+    hasBlockHandler(document.documentElement, 'oncontextmenu') ||
+    hasBlockHandler(document.body, 'oncontextmenu') ||
+    typeof document.oncontextmenu === 'function'
+  ) {
+    contextMenuOrPasteBlocked = true
+  } else {
+    const sensitiveInputs = document.querySelectorAll(
+      'input[type="password"], input[type="email"], input[type="text"], textarea',
+    )
+    for (let i = 0; i < Math.min(sensitiveInputs.length, 25); i += 1) {
+      if (
+        hasBlockHandler(sensitiveInputs[i], 'onpaste') ||
+        hasBlockHandler(sensitiveInputs[i], 'oncontextmenu')
+      ) {
+        contextMenuOrPasteBlocked = true
+        break
+      }
+    }
+  }
+
+  return {
+    cross_domain_password_form: crossDomainPasswordForm,
+    cross_domain_form_target: crossDomainFormTarget || null,
+    hidden_prompt_injection: hiddenPromptInjection,
+    suspicious_hidden_iframes: suspiciousHiddenIframes,
+    context_menu_or_paste_blocked: contextMenuOrPasteBlocked,
+  }
+}
+
+async function collectDomSignals(tabId, url) {
+  if (!tabId || isScriptRestrictedUrl(url)) {
+    return null
+  }
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: auditPageDomSignals,
+    })
+    return results?.[0]?.result || null
+  } catch {
+    return null
+  }
+}
+
+function showSavedReportConfirmation(reportId) {
+  reportThreatBtn.disabled = true
+  reportThreatBtn.textContent = `Saved as Report #${reportId}`
+  reportConfirmation.textContent = ''
+  reportConfirmation.appendChild(
+    document.createTextNode(`Saved Report #${reportId} as Auto-scored. `),
+  )
+  const portalLink = document.createElement('a')
+  portalLink.className = 'link'
+  portalLink.textContent = 'Open in Portal'
+  portalLink.href = '#'
+  portalLink.addEventListener('click', (evt) => {
+    evt.preventDefault()
+    const base = currentState?.portalBaseUrl || 'http://localhost:5173'
+    chrome.tabs.create({ url: `${base}/my-reports` })
+  })
+  reportConfirmation.appendChild(portalLink)
+  showEl(reportConfirmation)
+}
+
 function renderScanResult(scan) {
   if (!scan) {
     hideEl(resultPanel)
@@ -72,9 +297,14 @@ function renderScanResult(scan) {
   }
   currentScan = scan
   showEl(resultPanel)
-  hideEl(reportConfirmation)
-  reportThreatBtn.disabled = false
-  reportThreatBtn.textContent = 'Report Threat to ZeroRisk'
+
+  if (scan.id) {
+    showSavedReportConfirmation(scan.id)
+  } else {
+    hideEl(reportConfirmation)
+    reportThreatBtn.disabled = false
+    reportThreatBtn.textContent = 'Report Threat to ZeroRisk'
+  }
 
   const score = Math.max(0, Math.min(100, Math.round(Number(scan.risk_score || 0))))
   const level = scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')
@@ -89,6 +319,13 @@ function renderScanResult(scan) {
   resultMeterFill.style.background = fillColor
 
   resultBadges.textContent = ''
+  if (scan.channel === 'image') {
+    const visBadge = document.createElement('span')
+    visBadge.className = 'info-badge'
+    visBadge.textContent = 'Visual Brand Check (Gemini Vision)'
+    resultBadges.appendChild(visBadge)
+  }
+
   if (scan.whois) {
     const ageText =
       scan.whois.domain_age_days !== null && scan.whois.domain_age_days !== undefined
@@ -122,8 +359,21 @@ function renderScanResult(scan) {
     resultBadges.appendChild(redirBadge)
   }
 
+  for (const feat of scan.risk_features || []) {
+    const meta = LAYER3_BADGE_MAP[feat.feature_name]
+    if (meta) {
+      const l3Badge = document.createElement('span')
+      l3Badge.className = meta.cls
+      l3Badge.textContent =
+        feat.feature_name === 'ct_new_certificate'
+          ? `${meta.label}: ${feat.feature_value}`
+          : meta.label
+      resultBadges.appendChild(l3Badge)
+    }
+  }
+
   resultFlags.textContent = ''
-  const topFeatures = (scan.risk_features || []).slice(0, 4)
+  const topFeatures = (scan.risk_features || []).slice(0, 5)
   if (topFeatures.length === 0) {
     const li = document.createElement('li')
     li.textContent = 'No individual risk drivers recorded.'
@@ -149,7 +399,12 @@ function applyState(state) {
     userEmailEl.textContent = state.user.email
     userRoleEl.textContent = state.user.role || 'User'
 
-    if (state.lastScan && (!activeTabUrl || state.lastScan.content === activeTabUrl)) {
+    if (
+      state.lastScan &&
+      (!activeTabUrl ||
+        state.lastScan.content === activeTabUrl ||
+        state.lastScan.source_url === activeTabUrl)
+    ) {
       renderScanResult(state.lastScan)
     }
   } else {
@@ -162,7 +417,10 @@ function applyState(state) {
 
 async function loadActiveTab() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true })
-  const url = tabs?.[0]?.url || ''
+  const tab = tabs?.[0]
+  const url = tab?.url || ''
+  activeTabId = tab?.id ?? null
+  activeWindowId = tab?.windowId ?? null
   activeTabUrl = url
 
   if (isRestrictedUrl(url)) {
@@ -172,10 +430,12 @@ async function loadActiveTab() {
       'Browser internal pages cannot be scanned directly. Navigate to a website or right-click links/messages on any page.',
     )
     scanTabBtn.disabled = true
+    visualCheckBtn.disabled = true
   } else {
     tabUrlDisplay.textContent = url
     hideEl(tabRestrictedMsg)
     scanTabBtn.disabled = false
+    visualCheckBtn.disabled = false
   }
 }
 
@@ -237,15 +497,19 @@ scanTabBtn.addEventListener('click', async () => {
   if (!activeTabUrl || isRestrictedUrl(activeTabUrl)) return
   hideEl(scanError)
   scanTabBtn.disabled = true
-  scanTabBtn.textContent = 'Analyzing Tab...'
+  visualCheckBtn.disabled = true
+  scanTabBtn.textContent = 'Analyzing Tab & DOM...'
 
+  const domSignals = await collectDomSignals(activeTabId, activeTabUrl)
   const res = await sendRuntimeMessage({
     type: 'QUICK_SCAN',
     channel: 'url',
     content: activeTabUrl,
+    domSignals,
   })
 
   scanTabBtn.disabled = false
+  visualCheckBtn.disabled = false
   scanTabBtn.textContent = 'Scan Active Tab'
 
   if (!res.ok) {
@@ -259,8 +523,50 @@ scanTabBtn.addEventListener('click', async () => {
   renderScanResult(res.data)
 })
 
+visualCheckBtn.addEventListener('click', async () => {
+  if (!activeTabUrl || isRestrictedUrl(activeTabUrl)) return
+  hideEl(scanError)
+  scanTabBtn.disabled = true
+  visualCheckBtn.disabled = true
+  visualCheckBtn.textContent = 'Capturing & Checking Brand...'
+
+  let dataUrl = ''
+  try {
+    dataUrl = await chrome.tabs.captureVisibleTab(activeWindowId, {
+      format: 'jpeg',
+      quality: 82,
+    })
+  } catch {
+    scanTabBtn.disabled = false
+    visualCheckBtn.disabled = false
+    visualCheckBtn.textContent = 'Visual Brand Check (Gemini Vision)'
+    showEl(scanError, 'Could not capture active browser tab on this page.')
+    return
+  }
+
+  const res = await sendRuntimeMessage({
+    type: 'VISUAL_BRAND_CHECK',
+    dataUrl,
+    tabUrl: activeTabUrl,
+  })
+
+  scanTabBtn.disabled = false
+  visualCheckBtn.disabled = false
+  visualCheckBtn.textContent = 'Visual Brand Check (Gemini Vision)'
+
+  if (!res.ok) {
+    showEl(scanError, res.error || 'Visual brand check failed.')
+    if (res.status === 401) {
+      const stateRes = await sendRuntimeMessage({ type: 'GET_STATE' })
+      if (stateRes.ok) applyState(stateRes.state)
+    }
+    return
+  }
+  renderScanResult(res.data)
+})
+
 reportThreatBtn.addEventListener('click', async () => {
-  if (!currentScan) return
+  if (!currentScan || currentScan.id) return
   hideEl(scanError)
   reportThreatBtn.disabled = true
   reportThreatBtn.textContent = 'Submitting report...'
@@ -269,6 +575,7 @@ reportThreatBtn.addEventListener('click', async () => {
     type: 'SUBMIT_REPORT',
     channel: currentScan.channel || 'url',
     content: currentScan.content,
+    domSignals: currentScan.dom_signals || null,
   })
 
   if (!res.ok) {
@@ -279,22 +586,8 @@ reportThreatBtn.addEventListener('click', async () => {
   }
 
   const reportId = res.data?.id
-  reportThreatBtn.textContent = `Reported (#${reportId})`
-  reportConfirmation.textContent = ''
-  reportConfirmation.appendChild(
-    document.createTextNode(`Saved Report #${reportId} as Auto-scored. `),
-  )
-  const portalLink = document.createElement('a')
-  portalLink.className = 'link'
-  portalLink.textContent = 'Open in Portal'
-  portalLink.href = '#'
-  portalLink.addEventListener('click', (evt) => {
-    evt.preventDefault()
-    const base = currentState?.portalBaseUrl || 'http://localhost:5173'
-    chrome.tabs.create({ url: `${base}/my-reports` })
-  })
-  reportConfirmation.appendChild(portalLink)
-  showEl(reportConfirmation)
+  currentScan = { ...currentScan, id: reportId }
+  showSavedReportConfirmation(reportId)
 })
 
 ;(async () => {

@@ -58,10 +58,10 @@ async function extractErrorDetail(response, fallback) {
   return fallback
 }
 
-async function performApiPost(path, body, tokenOverride = null) {
+async function performApiRequest(path, options = {}, tokenOverride = null) {
   const state = await getStoredState()
   const token = tokenOverride || state.authToken
-  const headers = { 'Content-Type': 'application/json' }
+  const headers = { ...(options.headers || {}) }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
@@ -69,9 +69,8 @@ async function performApiPost(path, body, tokenOverride = null) {
   let response
   try {
     response = await fetch(`${state.apiBaseUrl}${path}`, {
-      method: 'POST',
+      ...options,
       headers,
-      body: JSON.stringify(body),
     })
   } catch {
     return {
@@ -100,7 +99,31 @@ async function performApiPost(path, body, tokenOverride = null) {
   return { ok: true, status: response.status, data }
 }
 
-async function runQuickScan(channel, content) {
+async function performApiPost(path, body, tokenOverride = null) {
+  return performApiRequest(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    tokenOverride,
+  )
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [header, b64] = String(dataUrl || '').split(',')
+  const mimeMatch = header?.match(/data:([^;]+);base64/i)
+  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg'
+  const binary = atob(b64 || '')
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return { blob: new Blob([bytes], { type: mimeType }), mimeType }
+}
+
+async function runQuickScan(channel, content, domSignals = null) {
   const cleaned = String(content || '').trim()
   if (!cleaned) {
     return { ok: false, status: 400, error: 'Nothing to scan.' }
@@ -114,10 +137,52 @@ async function runQuickScan(channel, content) {
     }
   }
 
-  const res = await performApiPost('/reports/quick-scan', { channel, content: cleaned })
+  const payload = { channel, content: cleaned }
+  if (domSignals && typeof domSignals === 'object') {
+    payload.dom_signals = domSignals
+  }
+
+  const res = await performApiPost('/reports/quick-scan', payload)
   if (res.ok) {
-    await chrome.storage.local.set({ lastScan: res.data })
+    const stored = domSignals ? { ...res.data, dom_signals: domSignals } : res.data
+    await chrome.storage.local.set({ lastScan: stored })
     updateBadge(res.data?.risk_score)
+    return { ...res, data: stored }
+  }
+  return res
+}
+
+async function runVisualBrandCheck(dataUrl, tabUrl) {
+  const state = await getStoredState()
+  if (!state.authToken) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Sign in via the ZeroRisk extension icon to run visual brand checks.',
+    }
+  }
+  if (!dataUrl || !String(dataUrl).startsWith('data:image/')) {
+    return { ok: false, status: 400, error: 'Could not capture active browser tab image.' }
+  }
+
+  const { blob, mimeType } = dataUrlToBlob(dataUrl)
+  const ext = mimeType === 'image/png' ? 'png' : 'jpg'
+  const formData = new FormData()
+  formData.append('file', blob, `tab-visual-check.${ext}`)
+  formData.append(
+    'context_note',
+    `Browser tab visual brand spoofing check for URL: ${String(tabUrl || '').slice(0, 420)}`,
+  )
+
+  const res = await performApiRequest('/reports/submit-image', {
+    method: 'POST',
+    body: formData,
+  })
+  if (res.ok) {
+    const tagged = { ...res.data, source_url: tabUrl }
+    await chrome.storage.local.set({ lastScan: tagged })
+    updateBadge(res.data?.risk_score)
+    return { ...res, data: tagged }
   }
   return res
 }
@@ -268,15 +333,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     }
 
     if (type === 'QUICK_SCAN') {
-      sendResponse(await runQuickScan(message.channel || 'url', message.content))
+      sendResponse(
+        await runQuickScan(message.channel || 'url', message.content, message.domSignals || null),
+      )
+      return
+    }
+
+    if (type === 'VISUAL_BRAND_CHECK') {
+      sendResponse(await runVisualBrandCheck(message.dataUrl, message.tabUrl))
       return
     }
 
     if (type === 'SUBMIT_REPORT') {
-      const res = await performApiPost('/reports/submit', {
+      const payload = {
         channel: message.channel || 'url',
         content: String(message.content || '').trim(),
-      })
+      }
+      if (message.domSignals && typeof message.domSignals === 'object') {
+        payload.dom_signals = message.domSignals
+      }
+      const res = await performApiPost('/reports/submit', payload)
       sendResponse(res)
       return
     }
