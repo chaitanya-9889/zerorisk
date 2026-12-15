@@ -1,29 +1,30 @@
 # ZeroRisk — Project Context & Agent Rules
 
 ## 1. Project Overview
-ZeroRisk is a solo-built, full-stack explainable phishing and scam detection platform consisting of a React web portal, a FastAPI backend, an explainable ML scoring engine, and a lightweight Chrome Manifest V3 browser extension. Target completion: first week of April.
+ZeroRisk is a solo-built, full-stack explainable phishing and scam detection platform consisting of a React web portal, a FastAPI backend, a **3-Layer Confidence-Gated ML/Gemini/Threat-Intel Scoring Engine** (XGBoost TreeSHAP + `publicsuffixlist` domain calibration + TF-IDF text ML, Google Gemini text & Vision with `zxing-cpp` QR decoding, and Layer 3 OpenPhish/Phishunt threat feeds + `crt.sh` CT fallback + rotating-mirror detection), and a Chrome Manifest V3 extension with right-click scanning, Live DOM Security Audit, and Visual Brand Check.
 
 ## 2. Repository Structure
-- `backend/` — FastAPI app (`app/main.py`, `app/routers/`, `app/services/`, `app/models/`), Python virtual environment (`backend/.venv`), secrets (`backend/.env`).
-- `frontend/` — Vite + React + Tailwind CSS (`@tailwindcss/vite`) + Recharts + Lucide React + Axios.
-- `ml/` — Training scripts (`train_url.py`, `train_text.py`), saved lightweight joblib models, and gitignored datasets in `ml/data/`:
+- `backend/` — FastAPI app (`app/main.py`, `app/routers/`, `app/services/`, `app/models/`), production deps (`requirements.txt`), dev/test deps (`requirements-dev.txt`), Python virtual environment (`backend/.venv`), secrets (`backend/.env`).
+- `frontend/` — Vite + React + Tailwind CSS (`@tailwindcss/vite`) + Recharts + Lucide React + Axios + `vercel.json` SPA rewrites.
+- `ml/` — Training scripts (`train_url.py`, `train_text.py`), PSL feature extraction (`features.py`), saved lightweight joblib models (`ml/models/`), and gitignored datasets in `ml/data/`:
   - `india_spam_sms.csv`
   - `phishing_legit_dataset_KD_10000.csv`
   - `PhiUSIIL_Phishing_URL_Dataset.csv`
-- `extension/` — Chrome Manifest V3 extension (`manifest.json` + popup UI).
-- `docs/` — Project documentation and diagrams.
+- `extension/` — Chrome Manifest V3 extension (`manifest.json`, `background.js`, `content_overlay.js`, popup UI).
+- `docs/` — Project documentation, Mermaid architecture diagrams, SCM/SQA records, and BACSE204 QA test suite docs.
+- `render.yaml` — Render Free Web Service deployment blueprint.
 
 ## 3. Tech Stack & Hosting Targets (All Free-Tier)
 - **OS / Shell:** Windows (PowerShell).
-- **Backend:** Python 3.11+, FastAPI, Uvicorn, SQLAlchemy, psycopg2-binary, Pydantic, `python-whois`, `pytest`, `httpx`.
+- **Backend:** Python 3.11+, FastAPI, Uvicorn, SQLAlchemy, psycopg2-binary, Pydantic, `python-whois`, `publicsuffixlist`, `zxing-cpp`, `pillow`, `python-multipart`, `httpx` (`pytest` & `selenium` isolated in `requirements-dev.txt`).
 - **ML:** Scikit-learn, XGBoost, Joblib (fast, lightweight models loaded once at startup — no heavy GPU dependencies).
 - **Database:** PostgreSQL on Neon (`DATABASE_URL` in `backend/.env`).
 - **Frontend:** React (Vite), Tailwind CSS, Recharts, Lucide React, Axios.
 - **Deployment Targets:** Vercel (frontend), Render free tier (backend), Neon (PostgreSQL), Chrome Load Unpacked (extension).
 
 ## 4. Core Features & Strict Domain Rules
-1. **Multi-Channel Submission:** Users can submit URLs, SMS texts, or email bodies for analysis.
-2. **Explainable Risk Scoring:** Return a 0–100 risk score plus the top human-readable features/red flags that drove the prediction (URL lexical/structural signals for URLs; TF-IDF + linear/tree feature weights for SMS/email, including Indian UPI/KYC/banking scam patterns).
+1. **Multi-Channel & Multimodal Submission:** Users can submit URLs, SMS texts, email bodies, or screenshots/QR codes (`POST /reports/submit`, `/submit-image`, and stateless extension `/quick-scan`) for explainable 3-layer analysis.
+2. **Explainable Risk Scoring & Universal Calibration:** Return a 0–100 risk score plus top human-readable features driving the verdict (URL lexical/TreeSHAP + PSL multi-part TLD parsing + domain-age/suspicious-TLD calibration + rotating-mirror detection for URLs; TF-IDF + linear weights for SMS/email; local `zxing-cpp` QR + Gemini Vision for images; OpenPhish/Phishunt, `crt.sh` CT fallback, and read-only Chrome DOM signals for Layer 3). Never rely on hardcoded website allowlists.
 3. **Resilient WHOIS & Domain-Age Lookup:** Enforce a strict 3-second timeout, cache all lookups in PostgreSQL (`whois_data`), and fall back gracefully to `"WHOIS Unavailable / Privacy Protected"` (treat as a signal, never throw a 500 error).
 4. **Report Lifecycle (Strict 5-State Machine):**
    `Submitted` -> `Auto-scored` -> `Under Review` -> `Confirmed` | `False Positive`

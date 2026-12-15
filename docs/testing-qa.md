@@ -7,10 +7,27 @@
 ZeroRisk applies a multi-layered QA pyramid matching iterative-incremental delivery while respecting $0 free-tier boundaries:
 
 1. **Static & Build Gates (Frontend):** ESLint (`eslint .`) and Vite production bundling (`vite build`) verify hook discipline, clean imports, and zero-error bundles.
-2. **Unit & White-Box Tests (`pytest`):** Offline tests exercise internal control-flow branches across URL intelligence (`url_intel.py`), scam wave clustering (`clustering.py`), local `zxing-cpp` QR decoding (`qr_decoder.py`), and WHOIS caching (`whois_service.py`).
-3. **Black-Box API & Integration Tests (`pytest` + `FastAPI TestClient`):** Equivalence Partitioning (EP), Boundary Value Analysis (BVA), and Decision Table tests verify schema limits, MIME/upload guardrails, JWT RBAC (`401`/`403`), and the strict 5-state lifecycle against Neon PostgreSQL with deterministic `finally:` row cleanup.
+2. **Unit & White-Box Tests (`pytest`):** Offline tests exercise internal control-flow branches across URL intelligence (`url_intel.py`), Layer 3 threat feeds/CT fallback/DOM signals (`threat_intel.py`), universal PSL multi-TLD calibration & mirror detection (`ml/features.py`, `reports.py`), scam wave clustering (`clustering.py`), local `zxing-cpp` QR decoding (`qr_decoder.py`), and WHOIS caching (`whois_service.py`).
+3. **Black-Box API & Integration Tests (`pytest` + `FastAPI TestClient`):** Equivalence Partitioning (EP), Boundary Value Analysis (BVA), and Decision Table tests verify schema limits, MIME/upload guardrails, JWT RBAC (`401`/`403`), Layer 3 confidence-gated escalation, and the strict 5-state lifecycle against Neon PostgreSQL with deterministic `finally:` row cleanup.
 4. **Non-Functional Latency Benchmark (`NFR-01`):** Wall-clock timing checks assert core scoring, feed, and analytics endpoints complete under the `< 3.0s` SLA.
 5. **Selenium 4 End-to-End Browser Tests (`RUN_E2E=1`):** Headless/headed Chrome journeys via Selenium Manager verify full user, analyst, RBAC, public feed, and Recharts admin workflows against live FastAPI + Vite servers.
+
+### 1.1 Backend Test Suite Inventory (`backend/tests/`)
+
+| Test File | Scope & Verification Target | Network Mode |
+| :--- | :--- | :--- |
+| `test_database.py` | DB schema initialization, `/health`, and `/health/db` Neon ping | Neon PostgreSQL |
+| `test_ml.py` | Layer 1 XGBoost URL TreeSHAP + TF-IDF Indian SMS/email classification latency | Fully offline |
+| `test_whois.py` | 7-day Neon WHOIS cache hit/miss, 3s timeout, and privacy fallback | Mocked WHOIS + Neon |
+| `test_ai_verifier.py` | Layer 2 Gemini semantic prompting, 429/timeout fallback, and ambiguous escalation | Mocked Gemini + Neon |
+| `test_url_intel.py` | Safe HEAD redirect unwrapper, SSRF private-IP block, Punycode, and brand lookalikes | Mocked DNS/HTTP + Neon |
+| `test_image_scan.py` | Local `zxing-cpp` UPI/URL QR decoding, 5 MB/MIME validation, Gemini Vision scan | Mocked Gemini + Neon |
+| `test_clustering_and_feed.py` | Pure-Python domain/UPI/phone/text clustering, `/analyst/queue`, Confirmed `/feed` | Mocked ML/Gemini + Neon |
+| `test_admin_and_extension.py` | `GET /admin/analytics` SQL telemetry, stateless `/quick-scan`, `chrome-extension://*` CORS | Mocked external + Neon |
+| `test_layer3_intel.py` | OpenPhish/Phishunt feed matching, gated `crt.sh` CT fallback, `dom_signals` evaluation | Mocked HTTP/WHOIS + Neon |
+| `test_url_calibration.py` | `PublicSuffixList` multi-TLD parsing, schemeless HTTPS probing, domain-age calibration, rotating mirrors, bidirectional Layer 2 escalation | Mocked external + Neon |
+| `test_qa_suite.py` | Formal EP/BVA, 5-state RBAC Decision Table, White-box branch coverage, `NFR-01` latency `< 3.0s` | Mocked external + Neon |
+| `test_e2e_selenium.py` | 4 Chrome Selenium 4 UI journeys (`E2E-01`..`E2E-04`, gated behind `RUN_E2E=1`) | Live FastAPI + Vite + Chrome |
 
 ### Execution Commands (Windows PowerShell)
 
@@ -150,16 +167,19 @@ flowchart TD
 | Req ID | Requirement | Implementation Modules | Automated `pytest` Cases | Selenium E2E | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **FR-01** | Multi-channel submission (`url`, `sms`, `email`) | `backend/app/routers/reports.py`, `frontend/src/pages/ScanPage.jsx` | `test_api.py`, `test_qa_suite.py` (EP/BVA) | `E2E-01` | Verified |
-| **FR-02** | 0–100 explainable ML risk score + Gemini Layer 2 | `ml/predictor.py`, `backend/app/services/ai_verifier.py`, `RiskCard.jsx` | `test_ml.py`, `test_ai_verifier.py`, `test_qa_suite.py` | `E2E-01` | Verified |
+| **FR-02** | 0–100 explainable ML risk score + Gemini Layer 2 + PSL calibration | `ml/predictor.py`, `ml/features.py`, `ai_verifier.py`, `reports.py`, `RiskCard.jsx` | `test_ml.py`, `test_ai_verifier.py`, `test_url_calibration.py`, `test_qa_suite.py` | `E2E-01` | Verified |
 | **FR-03** | Cached WHOIS lookup (7-day TTL, 3s timeout, safe fallback) | `backend/app/services/whois_service.py`, `backend/app/routers/whois.py` | `test_whois.py`, `test_qa_suite.py` (white-box) | `E2E-01` | Verified |
 | **FR-04** | Strict 5-state analyst lifecycle & audit trail | `backend/app/services/lifecycle.py`, `analyst.py`, `AnalystQueuePage.jsx` | `test_api.py`, `test_clustering_and_feed.py`, `test_qa_suite.py` (decision table) | `E2E-02` | Verified |
 | **FR-05** | Searchable public Community Feed (`Confirmed` only) | `backend/app/routers/reports.py` (`/feed`), `CommunityFeedPage.jsx` | `test_clustering_and_feed.py`, `test_qa_suite.py` | `E2E-02` | Verified |
 | **FR-06** | Thin Chrome MV3 extension + stateless `/quick-scan` | `extension/manifest.json`, `extension/popup.*`, `reports.py` | `test_admin_and_extension.py`, `test_qa_suite.py` | — (MV3 Unpacked) | Verified |
 | **FR-07** | Admin analytics dashboard (Recharts & SQL metrics) | `backend/app/routers/admin.py`, `AdminAnalyticsPage.jsx` | `test_api.py`, `test_admin_and_extension.py` | `E2E-04` | Verified |
 | **UPG-01** | Multimodal Image & QR Scanner (`zxing-cpp` + Gemini Vision) | `qr_decoder.py`, `ai_verifier.py`, `reports.py` (`/submit-image`), `ScanPage.jsx` | `test_image_scan.py`, `test_qa_suite.py` (MIME & 5 MB BVA) | — | Verified |
-| **UPG-02** | Safe HEAD Redirect Unwrapper, SSRF Guard & Lookalike/Punycode | `backend/app/services/url_intel.py`, `RiskCard.jsx` | `test_url_intel.py`, `test_qa_suite.py` (white-box) | `E2E-01` | Verified |
+| **UPG-02** | Safe HEAD Redirect Unwrapper, SSRF Guard, HTTPS-First Probe & Lookalike/Punycode | `backend/app/services/url_intel.py`, `RiskCard.jsx` | `test_url_intel.py`, `test_url_calibration.py`, `test_qa_suite.py` (white-box) | `E2E-01` | Verified |
 | **UPG-03** | Active Scam Wave Clustering (`domain`, `upi`, `contact`, `text`) | `backend/app/services/clustering.py`, `analyst.py`, `reports.py` | `test_clustering_and_feed.py`, `test_qa_suite.py` (white-box) | `E2E-02` | Verified |
 | **UPG-04** | Right-Click "Scan with ZeroRisk" Shadow DOM Chrome Shield | `extension/background.js`, `extension/content_overlay.js` | `test_admin_and_extension.py` (CORS + `/quick-scan`) | — (MV3 Unpacked) | Verified |
-| **NFR-01** | End-to-end scoring & analytics latency `< 3.0s` on free tier | FastAPI lifespan ML warm-up, stateless `/quick-scan` | `test_nfr01_endpoint_latency_under_3_seconds` | — | Verified |
-| **NFR-02** | Strict JWT RBAC (`401`/`403`) + `chrome-extension://*` CORS | `backend/app/core/security.py`, `main.py`, `ProtectedRoute.jsx` | `test_api.py`, `test_qa_suite.py`, `test_admin_and_extension.py` | `E2E-03` | Verified |
-| **NFR-03** | Graceful fault isolation (WHOIS/DNS/Gemini/SSRF fallbacks) | `whois_service.py`, `url_intel.py`, `ai_verifier.py`, `qr_decoder.py` | `test_whois.py`, `test_url_intel.py`, `test_ai_verifier.py`, `test_image_scan.py` | — | Verified |
+| **UPG-05** | Layer 3 Threat Feeds (OpenPhish/Phishunt) & Gated `crt.sh` CT Fallback | `backend/app/services/threat_intel.py`, `reports.py`, `RiskCard.jsx` | `test_layer3_intel.py` | — | Verified |
+| **UPG-06** | Chrome MV3 Live DOM Security Audit & On-Demand Visual Brand Check | `extension/popup.js`, `extension/background.js`, `threat_intel.py`, `reports.py` | `test_layer3_intel.py` (`dom_signals`) | — (MV3 Unpacked) | Verified |
+| **UPG-07** | Universal PSL Multi-TLD Calibration, Hostname-vs-Path Split & Rotating-Mirror Escalation | `ml/features.py`, `ml/train_url.py`, `reports.py`, `ai_verifier.py`, `RiskCard.jsx` | `test_url_calibration.py`, `test_ml.py` | — | Verified |
+| **NFR-01** | End-to-end scoring & analytics latency `< 3.0s` on free tier | FastAPI lifespan ML warm-up, stateless `/quick-scan`, `<= 3` query analytics | `test_nfr01_endpoint_latency_under_3_seconds` | — | Verified |
+| **NFR-02** | Strict JWT RBAC (`401`/`403`) + `CORS_ORIGINS` & `chrome-extension://*` CORS | `backend/app/core/security.py`, `main.py`, `ProtectedRoute.jsx` | `test_api.py`, `test_qa_suite.py`, `test_admin_and_extension.py` | `E2E-03` | Verified |
+| **NFR-03** | Graceful fault isolation (WHOIS/DNS/Gemini/CT/Feed/SSRF fallbacks) | `whois_service.py`, `url_intel.py`, `threat_intel.py`, `ai_verifier.py`, `qr_decoder.py` | `test_whois.py`, `test_url_intel.py`, `test_ai_verifier.py`, `test_layer3_intel.py`, `test_url_calibration.py` | — | Verified |

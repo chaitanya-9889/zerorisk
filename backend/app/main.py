@@ -1,5 +1,6 @@
 """ZeroRisk FastAPI application entrypoint, CORS configuration, and router registry."""
 
+import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -21,6 +22,22 @@ from .database import get_db  # noqa: E402
 from .init_db import init_db  # noqa: E402
 from .routers import admin, analyst, auth, reports, whois  # noqa: E402
 
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+
+
+def _get_allowed_cors_origins() -> list[str]:
+    """Merge local Vite defaults with comma-separated CORS_ORIGINS URLs."""
+    origins: list[str] = list(DEFAULT_CORS_ORIGINS)
+    raw_origins = os.getenv("CORS_ORIGINS", "")
+    for entry in raw_origins.split(","):
+        cleaned = entry.strip().rstrip("/")
+        if cleaned and cleaned not in origins:
+            origins.append(cleaned)
+    return origins
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -39,10 +56,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=_get_allowed_cors_origins(),
     allow_origin_regex=r"^chrome-extension://.*$",
     allow_credentials=True,
     allow_methods=["*"],
