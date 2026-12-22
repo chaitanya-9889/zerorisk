@@ -292,7 +292,7 @@ def _extract_signature(report: Any) -> _ReportSignature:
             indicator=domain,
         )
 
-    # Prefer non-reversible SHA-256 PII hash features so raw UPI/phone PII never enters Neon or feeds.
+    # Prefer non-reversible keyed HMAC-SHA256 PII hash features so raw UPI/phone PII never enters Neon or feeds.
     hashed_contact: str | None = None
     for feat in risk_features:
         fname = str(getattr(feat, "feature_name", "") or "")

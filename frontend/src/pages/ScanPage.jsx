@@ -810,6 +810,10 @@ export default function ScanPage() {
                       </button>
                     )}
                   </div>
+
+                  <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200/90">
+                    Screenshots are sent to Google Gemini Vision for analysis. Redaction is optional — use the Redact PII brush to black out OTPs, phone numbers, or account numbers before submitting, as unredacted regions are sent as uploaded.
+                  </p>
                 </div>
               ) : (
                 <div className="relative rounded-xl border border-slate-700/70 bg-[#0B0E14]/70 px-3.5 py-2.5 transition-colors focus-within:border-cyan-400">

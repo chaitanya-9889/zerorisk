@@ -1,10 +1,15 @@
-"""Deterministic pure-Python PII masking, URL-safe redaction, and SHA-256 identifier hashing."""
+"""Deterministic pure-Python PII masking, URL-safe redaction, and keyed HMAC-SHA256 hashing."""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
 import re
-from urllib.parse import parse_qs, urlsplit
+from collections.abc import Callable
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+
+from ..core.security import get_jwt_secret
 
 # Protect http(s) URLs during PII masking so URL ML, redirect traces, and domain waves stay intact.
 _HTTP_URL_RE = re.compile(r"https?://[^\s,|;<>'\"()\[\]]+", re.IGNORECASE)
@@ -23,7 +28,35 @@ _OTP_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _RETRIEVER_OTP_RE = re.compile(r"(<#>[^\n]{0,120}?\b)(\d{4,8})(\b)")
-_LEADING_OTP_RE = re.compile(r"(?<!\d)(\d{4,8})(\s+is\s+(?:your\s+)?(?:otp|verification\s+code|code|pin)\b)", re.IGNORECASE)
+_LEADING_OTP_RE = re.compile(
+    r"(?<!\d)(\d{4,8})(\s+is\s+(?:(?:the|your|a|an)\s+)?(?:(?:one[\s-]?time|login|security|verification|auth)\s+)?"
+    r"(?:otp|one[\s-]?time[\s-]?password|verification\s+code|security\s+code|login\s+code|auth\s+code|code|pin|passcode|password)\b)",
+    re.IGNORECASE,
+)
+_ACTION_OTP_RE = re.compile(
+    r"(\b(?:use|enter|type|input|provide)\s+)(\d{4,8})"
+    r"(\s+to\s+(?:verify|confirm|log\s*in|login|sign\s*in|authenticate|complete|reset)\b)",
+    re.IGNORECASE,
+)
+
+_SENSITIVE_QUERY_KEYS: dict[str, tuple[str, str]] = {
+    "phone": ("phone", "[PHONE]"),
+    "mobile": ("phone", "[PHONE]"),
+    "tel": ("phone", "[PHONE]"),
+    "email": ("email", "[EMAIL]"),
+    "mail": ("email", "[EMAIL]"),
+    "otp": ("otp", "[OTP]"),
+    "code": ("otp", "[OTP]"),
+    "pin": ("otp", "[OTP]"),
+    "account": ("account", "[ACCOUNT]"),
+    "acct": ("account", "[ACCOUNT]"),
+    "card": ("account", "[ACCOUNT]"),
+    "upi": ("upi_id", "[UPI_ID]"),
+    "vpa": ("upi_id", "[UPI_ID]"),
+    "pan": ("id", "[ID_REDACTED]"),
+    "aadhaar": ("id", "[ID_REDACTED]"),
+    "token": ("otp", "[REDACTED]"),
+}
 
 _TOLLFREE_RE = re.compile(r"^1800\d{4,7}$")
 _IN_PHONE_RE = re.compile(
@@ -36,10 +69,24 @@ _ACCOUNT_LABEL_RE = re.compile(
 _LONG_DIGIT_RE = re.compile(r"(?<!\d)(\d[\d\s-]{7,20}\d)(?!\d)")
 
 
+def _get_pii_hash_key() -> bytes:
+    """Return the HMAC key from PII_HASH_SECRET, or a domain-separated subkey derived from JWT secret."""
+    explicit = os.getenv("PII_HASH_SECRET", "").strip()
+    if explicit:
+        return explicit.encode("utf-8")
+    jwt_secret = get_jwt_secret()
+    return hmac.new(
+        jwt_secret.encode("utf-8"),
+        b"zerorisk-pii-hmac-v1",
+        hashlib.sha256,
+    ).digest()
+
+
 def hash_identifier(value: str) -> str:
-    """Return a non-reversible 16-hex SHA-256 prefix for privacy-preserving wave clustering."""
+    """Return a keyed HMAC-SHA256 16-hex prefix for privacy-preserving wave clustering."""
     normalized = (value or "").strip().lower()
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+    key = _get_pii_hash_key()
+    return hmac.new(key, normalized.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
 def defang_text(text: str) -> str:
@@ -66,10 +113,10 @@ def extract_pii_hashes(text: str) -> list[tuple[str, str]]:
 
     for uri_match in _UPI_URI_RE.finditer(raw_no_http):
         try:
-            params = parse_qs(urlsplit(uri_match.group(0)).query, keep_blank_values=False)
-            for pa in params.get("pa", []):
-                if "@" in pa:
-                    _add("pii_upi_hash", f"upi:{hash_identifier(pa)}")
+            params = dict(parse_qsl(urlsplit(uri_match.group(0)).query, keep_blank_values=False))
+            pa = params.get("pa")
+            if pa and "@" in pa:
+                _add("pii_upi_hash", f"upi:{hash_identifier(pa)}")
         except ValueError:
             continue
 
@@ -91,8 +138,107 @@ def extract_pii_hashes(text: str) -> list[tuple[str, str]]:
     return results
 
 
+def _mask_url_value_patterns(value: str, record: Callable[[str], None]) -> str:
+    """Apply value-based PII regexes to a URL query parameter value or fragment string."""
+    val = value
+
+    def _sub_email(_: re.Match[str]) -> str:
+        record("email")
+        return "[EMAIL]"
+
+    def _sub_upi(_: re.Match[str]) -> str:
+        record("upi_id")
+        return "[UPI_ID]"
+
+    def _sub_id(_: re.Match[str]) -> str:
+        record("id")
+        return "[ID_REDACTED]"
+
+    def _sub_phone(match: re.Match[str]) -> str:
+        raw = match.group(1)
+        digits = re.sub(r"\D", "", raw)
+        if _TOLLFREE_RE.match(digits):
+            return raw
+        if digits.startswith("0091") and len(digits) == 14:
+            core = digits[4:]
+        elif digits.startswith("91") and len(digits) == 12:
+            core = digits[2:]
+        elif digits.startswith("0") and len(digits) == 11:
+            core = digits[1:]
+        else:
+            core = digits
+        if len(core) == 10 and core[0] in "6789":
+            record("phone")
+            return "[PHONE]"
+        return raw
+
+    def _sub_acct(match: re.Match[str]) -> str:
+        raw = match.group(1)
+        digits = re.sub(r"\D", "", raw)
+        if _TOLLFREE_RE.match(digits):
+            return raw
+        if 9 <= len(digits) <= 18:
+            record("account")
+            return "[ACCOUNT]"
+        return raw
+
+    val = _EMAIL_RE.sub(_sub_email, val)
+    val = _UPI_HANDLE_RE.sub(_sub_upi, val)
+    val = _PAN_RE.sub(_sub_id, val)
+    val = _AADHAAR_RE.sub(_sub_id, val)
+    val = _IN_PHONE_RE.sub(_sub_phone, val)
+    val = _LONG_DIGIT_RE.sub(_sub_acct, val)
+    return val
+
+
+def _sanitize_kv_segment(segment: str, record: Callable[[str], None]) -> str:
+    """Mask PII-sensitive query/fragment key=value pairs without corrupting safe values."""
+    pairs = parse_qsl(segment, keep_blank_values=True)
+    if not pairs:
+        return _mask_url_value_patterns(segment, record)
+    sanitized_parts: list[str] = []
+    for key, val in pairs:
+        key_rule = _SENSITIVE_QUERY_KEYS.get(key.strip().lower())
+        if key_rule is not None and val:
+            label, placeholder = key_rule
+            record(label)
+            sanitized_parts.append(f"{quote(key, safe='._~-')}={placeholder}")
+            continue
+        masked_val = _mask_url_value_patterns(val, record)
+        if masked_val != val:
+            sanitized_parts.append(f"{quote(key, safe='._~-')}={masked_val}")
+        else:
+            sanitized_parts.append(f"{quote(key, safe='._~-')}={quote(val, safe=':/@._~-,;+')}")
+    return "&".join(sanitized_parts)
+
+
+def _sanitize_url_pii(raw_url: str, record: Callable[[str], None]) -> str:
+    """Keep scheme://netloc/path intact while masking PII inside query strings and fragments."""
+    try:
+        parsed = urlsplit(raw_url)
+    except ValueError:
+        return raw_url
+
+    if not parsed.query and not parsed.fragment:
+        return raw_url
+
+    new_query = _sanitize_kv_segment(parsed.query, record) if parsed.query else ""
+    if parsed.fragment:
+        new_fragment = (
+            _sanitize_kv_segment(parsed.fragment, record)
+            if "=" in parsed.fragment
+            else _mask_url_value_patterns(parsed.fragment, record)
+        )
+    else:
+        new_fragment = ""
+
+    if new_query == parsed.query and new_fragment == parsed.fragment:
+        return raw_url
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, new_query, new_fragment))
+
+
 def mask_pii(text: str) -> tuple[str, list[str]]:
-    """Mask OTPs, phones, accounts, emails, UPI handles, PANs, and Aadhaar while preserving URLs."""
+    """Mask OTPs, phones, accounts, emails, UPI handles, PANs, Aadhaar, and URL query/fragment PII."""
     if not text:
         return "", []
 
@@ -102,12 +248,12 @@ def mask_pii(text: str) -> tuple[str, list[str]]:
         if label not in redacted:
             redacted.append(label)
 
-    # 1. Protect http(s) URLs so ML URL features, redirects, and domain waves stay accurate.
+    # 1. Protect http(s) scheme://netloc/path while sanitizing PII in query strings & fragments.
     protected_urls: list[str] = []
 
     def _protect_url(match: re.Match[str]) -> str:
         idx = len(protected_urls)
-        protected_urls.append(match.group(0))
+        protected_urls.append(_sanitize_url_pii(match.group(0), _record))
         return f"__ZR_URL_{idx}__"
 
     working = _HTTP_URL_RE.sub(_protect_url, text)
@@ -157,9 +303,14 @@ def mask_pii(text: str) -> tuple[str, list[str]]:
         _record("otp")
         return f"[OTP]{match.group(2)}"
 
+    def _mask_otp_action(match: re.Match[str]) -> str:
+        _record("otp")
+        return f"{match.group(1)}[OTP]{match.group(3)}"
+
     working = _RETRIEVER_OTP_RE.sub(_mask_otp_ctx, working)
     working = _OTP_CONTEXT_RE.sub(_mask_otp_ctx, working)
     working = _LEADING_OTP_RE.sub(_mask_otp_lead, working)
+    working = _ACTION_OTP_RE.sub(_mask_otp_action, working)
 
     # 6. Mask labeled bank account / card numbers while leaving XXXXXX1234 patterns untouched.
     def _mask_labeled_acct(match: re.Match[str]) -> str:

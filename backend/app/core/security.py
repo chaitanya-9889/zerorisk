@@ -18,8 +18,10 @@ from ..models import User, UserRole
 
 load_dotenv(dotenv_path=ENV_PATH)
 
-_DEV_FALLBACK_SECRET = "zerorisk-dev-test-fallback-jwt-secret-key-2026"
-JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY") or _DEV_FALLBACK_SECRET
+_PYTEST_ONLY_SECRET = "zerorisk-pytest-only-signing-key-do-not-use-in-prod"
+_INVALID_JWT_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"dev-secret", "changeme", "change-me", "your-secret-key", "secret"}
+)
 JWT_ALGORITHM = "HS256"
 try:
     ACCESS_TOKEN_EXPIRE_MINUTES = max(5, min(60 * 24, int(os.getenv("JWT_EXPIRE_MINUTES", "720"))))
@@ -27,6 +29,34 @@ except ValueError:
     ACCESS_TOKEN_EXPIRE_MINUTES = 720
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _is_weak_or_placeholder_secret(secret: str) -> bool:
+    if not secret or len(secret) < 16:
+        return True
+    lowered = secret.lower()
+    return lowered.startswith("replace-with-") or lowered in _INVALID_JWT_PLACEHOLDERS
+
+
+def get_jwt_secret() -> str:
+    """Return a validated JWT signing secret, failing closed outside explicit pytest runs."""
+    secret = os.getenv("JWT_SECRET_KEY", "").strip()
+    if not _is_weak_or_placeholder_secret(secret):
+        return secret
+
+    if not secret and (
+        "PYTEST_CURRENT_TEST" in os.environ or os.getenv("ZERORISK_TESTING") == "1"
+    ):
+        return _PYTEST_ONLY_SECRET
+
+    raise RuntimeError(
+        "JWT_SECRET_KEY environment variable must be set to a strong secret before starting ZeroRisk."
+    )
+
+
+def validate_runtime_secrets() -> None:
+    """Fail-closed startup check ensuring required production secrets are configured."""
+    get_jwt_secret()
 
 
 def hash_password(plain_password: str) -> str:
@@ -59,13 +89,13 @@ def create_access_token(
         "role": user.role.value,
         "exp": expire,
     }
-    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
 
 
 def decode_access_token(token: str) -> dict[str, object]:
     """Decode and validate an HS256 JWT token."""
     try:
-        return jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+        return jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

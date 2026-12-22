@@ -18,6 +18,7 @@ if REPO_ROOT not in sys.path:
 
 from ml.predictor import warm_up_models  # noqa: E402
 
+from .core.security import validate_runtime_secrets  # noqa: E402
 from .database import get_db  # noqa: E402
 from .init_db import init_db  # noqa: E402
 from .routers import admin, analyst, auth, reports, whois  # noqa: E402
@@ -56,7 +57,8 @@ class _DynamicCORSMiddleware(CORSMiddleware):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    """Initialize database tables and warm ML artifacts once at startup."""
+    """Validate runtime secrets, initialize database tables, and warm ML artifacts at startup."""
+    validate_runtime_secrets()
     init_db()
     warm_up_models()
     yield

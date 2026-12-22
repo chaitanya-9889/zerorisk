@@ -1,9 +1,13 @@
-"""Ensure repo root and backend/ are on sys.path whether pytest runs from root or backend/."""
+"""Ensure repo root/backend are on sys.path and test-only env flags are set before app imports."""
 
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("ZERORISK_TESTING", "1")
+os.environ.setdefault("JWT_SECRET_KEY", "zerorisk-pytest-only-signing-key-do-not-use-in-prod")
 
 BACKEND_DIR = str(Path(__file__).resolve().parents[1])
 REPO_ROOT = str(Path(__file__).resolve().parents[2])

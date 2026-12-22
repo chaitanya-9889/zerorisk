@@ -28,9 +28,9 @@ Repository: [https://github.com/chaitanya-9889/zerorisk](https://github.com/chai
 ## Security & Privacy Hardening
 
 - **Prompt-Injection Defense & Monotonic Layer 2 Scoring:** Wraps all untrusted text/URL/QR/context inputs in `<untrusted_input>...</untrusted_input>` delimiters, applies a deterministic `+25` `hidden_prompt_injection` penalty on override directives, and enforces strict monotonic scoring (`max(layer1_score, gemini_score)` — Gemini can raise risk but never downgrade Layer 1 on its own).
-- **Privacy, PII Masking & EXIF Stripping:** Deterministically masks OTPs, phones, bank accounts, UPI VPAs, emails, PAN, and Aadhaar (`pii_masker.py`) before Gemini, Neon storage, and the defanged public `/feed` (preserving wave clustering via non-reversible SHA-256 `pii_upi_hash` / `pii_contact_hash` prefixes). Strips EXIF/GPS metadata server-side via Pillow re-encoding and provides an HTML5 `<canvas>` **Redact PII** blackout tool on Image/QR uploads before bytes leave the browser.
+- **Privacy, PII Masking & EXIF Stripping:** Deterministically masks OTPs (including pre-keyword & action-verb forms), phones, bank accounts, UPI VPAs, emails, PAN, Aadhaar, and URL query/fragment PII (`pii_masker.py`) before Gemini, Neon storage, and the defanged public `/feed` (preserving wave clustering via keyed HMAC-SHA256 `pii_upi_hash` / `pii_contact_hash` prefixes). Strips EXIF/GPS metadata server-side via Pillow re-encoding and provides an HTML5 `<canvas>` **Redact PII** blackout tool on Image/QR uploads before bytes leave the browser.
 - **Abuse Prevention & Anti-Wave Poisoning:** Locks `POST /auth/register` to `User` (`403` on self-assigned `Analyst`/`Admin`), adds Admin-only `PATCH /admin/users/{user_id}/role`, enforces isolated sliding-window rate limits (`10/60s` per IP on login & register, `20/60s` per user on scans), validates PNG/JPEG/WEBP magic bytes + `16 MP` decompression-bomb cap, and deduplicates wave counts by unique `user_id`.
-- **Fail-Closed Verification UX:** Tracks `verification_status` (`complete` | `partial` | `degraded`) and exact `failed_checks` (`whois`, `threat_feeds`, `crt_sh`, `gemini`, `url_intel`) so low scores with incomplete checks render an amber **Incomplete Check** warning in both the web portal and Chrome extension instead of green **Low Risk**.
+- **Fail-Closed Verification & Secret Startup Guard:** Enforces strong `JWT_SECRET_KEY` at FastAPI startup (no production fallback secret; optional `PII_HASH_SECRET` for HMAC hashing). Tracks `verification_status` (`complete` | `partial` | `degraded`) and exact `failed_checks` (`whois`, `threat_feeds`, `crt_sh`, `gemini`, `url_intel`) so low scores with incomplete checks render an amber **Incomplete Check** warning in both the web portal and Chrome extension instead of green **Low Risk**.
 - **IP-Pinned SSRF Guard & HTML/JS Redirect Unwrapper:** Resolves DNS once per hop, blocks private/loopback/IPv4-mapped (`::ffff:127.0.0.1`)/CGNAT (`100.64.0.0/10`) IPs, pins `httpx` to the validated IP with `Host` + TLS `sni_hostname`, falls back from `HEAD` (`400/403/405/501` or `200 text/html`) to a `<= 32 KB` streaming `GET`, and unwraps `<meta http-equiv="refresh">` and JS redirects.
 - **Extension & Web Portal Hardening:** Restricts CORS to exact `ALLOWED_EXTENSION_IDS` (no wildcard `chrome-extension://*` regex), stores JWTs strictly in `chrome.storage.session` (`TRUSTED_CONTEXTS`), defaults JWT expiry to `12 h`, and serves CSP + `nosniff` + `DENY` framing headers via [frontend/vercel.json](frontend/vercel.json).
 
@@ -40,20 +40,22 @@ Repository: [https://github.com/chaitanya-9889/zerorisk](https://github.com/chai
 
 Measured from [ml/eval_results.json](ml/eval_results.json) (see [docs/testing-qa.md](docs/testing-qa.md) for 95% Wilson CIs, URL-shape bias diagnostics, and the `50.1%` CSV template-leak audit):
 
-| Benchmark | Samples | Precision | Recall | F1 | FPR | ROC-AUC |
+| Clean Generalization Benchmark | Samples | Precision | Recall | F1 | FPR | ROC-AUC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **PhiUSIIL URL (3-way domain-grouped, `thr=50` / `val_opt=45`)** | `5,713` | `0.9781` / `0.9688` | `0.8842` / `0.8879` | `0.9288` / `0.9266` | `0.0181` / `0.0261` | `0.9771` |
-| **Temporal Live vs. Benign — Stage A (Layer 1 ML only)** | `189` | `1.0000` | `0.7317` | `0.8451` | `0.0000` | `0.9731` |
-| **Temporal — Stage B (Layer 1 + offline spoofing)** | `189` | `1.0000` | `0.8049` | `0.8919` | `0.0000` | `0.9780` |
-| **Temporal — Stage C (Feeds OFF, live intel + WHOIS/`crt.sh`)** | `189` | `1.0000` | `0.7927` | `0.8844` | `0.0000` | `0.9399` |
-| **Temporal — Stage D (Feeds OFF + Gemini, `N=40` sample)** | `40` | `1.0000` | `0.9500` | `0.9744` | `0.0000` | `0.9775` |
-| **Temporal — Stage E (Feeds ON — source-overlap caveat\*)** | `189` | `1.0000` | `1.0000` | `1.0000` | `0.0000` | `1.0000` |
-| **SMS/Email CSV (Template-grouped, `0` shared templates)** | `4,366` | `1.0000` | `0.8359` | `0.9106` | `0.0000` | `1.0000` |
-| **Indian + Hinglish Holdout (`120` benign / `120` scam)** | `240` | `0.9917` | `1.0000` | `0.9959` | `0.0083` | `1.0000` |
+| **Unseen-Domain URL Test (`3-way`, `0` shared domains, `thr=50` / `val_opt=45`)** | `5,713` | `97.8%` / `96.9%` | `88.4%` / `88.8%` | `0.929` / `0.927` | `1.8%` / `2.6%` | `0.977` |
+| **Temporal Live vs. Benign — Stage A (ML alone, Feeds OFF)** | `189` | `100.0%` | `73.2%` | `0.845` | `0.0%` | `0.973` |
+| **Temporal — Stage B (+ offline spoofing, Feeds OFF)** | `189` | `100.0%` | `80.5%` | `0.892` | `0.0%` | `0.978` |
+| **Temporal — Stage C (+ live WHOIS/`crt.sh`, Feeds OFF)** | `189` | `100.0%` | `79.3%` | `0.884` | `0.0%` | `0.940` |
+| **SMS/Email CSV (template-grouped, `0` shared templates)** | `4,366` | `100.0%` | `83.6%` | `0.911` | `0.0%` | `1.000` |
 
-\* *Temporal phishing URLs originate from OpenPhish/Phishunt; **Stages C & D (Feeds OFF)** reflect true zero-overlap generalization.*
+- **Methodology Notes & Caveated Checks:**
+  - Live WHOIS/redirects (**Stage C, `79.3%` recall**) did not beat offline **Stage B (`80.5%` recall)** on this snapshot due to dead or redacted phishing domains.
+  - **19 benign hostnames** in `ml/eval_benign_urls.json` also appear in app/ML brand/trusted domain lists; `ml/evaluate.py` logs this overlap and reports a strict zero-code-overlap temporal subset when rerun locally.
+  - **Stage D** (`95%` recall, `19/20` phish, **95% CI `[76.4%–99.1%]`**) is an **exploratory 40-URL subsample** (`ml/eval_ablation_cache.json` is gitignored — pass `--refresh-stage-c` for fresh live Gemini calls).
+  - **Stage E** (`100%` with OpenPhish/Phishunt Feeds ON) is a **circular feed-integration sanity check** (not generalization accuracy), since temporal phishing URLs originate from those feeds.
+  - The **240-message Indian/Hinglish set** (`99.2%` prec, `100.0%` rec, `0.8%` FPR) was iterated alongside text rule/model tuning and is an **internal development holdout** to validate on a fresh blind external collection.
 
-- **Model-Only Inference Latency (ms):** URL XGBoost `0.66 ms` p50 (`1.51 ms` p95); `predict_url` + SHAP `7.88 ms` p50 (`10.56 ms` p95); Stage B `9.11 ms` p50 (`13.17 ms` p95); `predict_text` `3.78–6.99 ms` p50 (`7.15–9.37 ms` p95).
+- **Model-Only Inference Latency (ms):** URL XGBoost `0.57 ms` p50 (`0.84 ms` p95); `predict_url` + SHAP `5.29 ms` p50 (`6.68 ms` p95); Stage B `6.13 ms` p50 (`9.01 ms` p95); `predict_text` `3.51–6.99 ms` p50 (`6.78–9.24 ms` p95).
 - **Warm End-to-End FastAPI Latency (`NFR-01`):** `1.39s–2.28s` across `/submit`, `/quick-scan`, `/feed`, and `/admin/analytics` with Neon PostgreSQL (all `< 3.0s` SLA).
 
 ---

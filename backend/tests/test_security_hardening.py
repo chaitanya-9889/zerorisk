@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import socket
@@ -19,14 +20,14 @@ from PIL import Image
 from sqlalchemy import delete
 
 from app.core.rate_limit import reset_rate_limiter
-from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES
+from app.core.security import ACCESS_TOKEN_EXPIRE_MINUTES, get_jwt_secret, validate_runtime_secrets
 from app.database import SessionLocal
 from app.main import app
 from app.models import Report, ReportChannel, ReviewLog, RiskFeature, User, UserRole, WhoisData
 from app.schemas.whois import WhoisResponse
 from app.services.ai_verifier import AIVerificationResult, detect_prompt_injection
 from app.services.clustering import attach_wave_clusters
-from app.services.pii_masker import defang_text, mask_pii
+from app.services.pii_masker import defang_text, hash_identifier, mask_pii
 from app.services.url_intel import UrlIntelResult, analyze_url_intel
 from app.services.whois_service import FALLBACK_STATUS
 from ml.predictor import predict_text
@@ -713,3 +714,65 @@ def test_extension_cors_allowlist_and_jwt_expiry(monkeypatch: pytest.MonkeyPatch
         )
         assert allowed.status_code == 200
         assert allowed.headers.get("access-control-allow-origin") == "chrome-extension://goodextid123"
+
+
+# ---------------------------------------------------------------------------
+# Follow-up Hardening: Fail-Closed JWT Secret, Extended PII Masking & HMAC
+# ---------------------------------------------------------------------------
+
+
+def test_missing_jwt_secret_fails_closed_without_test_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject missing, short, or placeholder JWT_SECRET_KEY outside explicit test flags."""
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("ZERORISK_TESTING", raising=False)
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+        get_jwt_secret()
+
+    with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+        validate_runtime_secrets()
+
+    for bad_secret in ("short", "changeme", "replace-with-a-long-random-secret-key", "dev-secret"):
+        monkeypatch.setenv("JWT_SECRET_KEY", bad_secret)
+        with pytest.raises(RuntimeError, match="JWT_SECRET_KEY"):
+            get_jwt_secret()
+
+
+def test_pii_masking_pre_keyword_otp_action_otp_and_url_query_params() -> None:
+    """Mask pre-keyword OTPs, action-verb OTPs, and URL query/fragment PII without breaking hosts/paths."""
+    pre_kw, pre_tags = mask_pii("482913 is the OTP")
+    assert pre_kw == "[OTP] is the OTP"
+    assert "otp" in pre_tags
+
+    act_otp, act_tags = mask_pii("Use 482913 to verify your login")
+    assert act_otp == "Use [OTP] to verify your login"
+    assert "otp" in act_tags
+
+    url_masked, url_tags = mask_pii("http://x.in/p?phone=9876543210&email=a@b.com")
+    assert url_masked.startswith("http://x.in/p?")
+    assert "9876543210" not in url_masked and "phone=[PHONE]" in url_masked
+    assert "a@b.com" not in url_masked and "email=[EMAIL]" in url_masked
+    assert set(url_tags) >= {"phone", "email"}
+
+    # Benign date and currency amounts must remain intact.
+    benign = "Invoice due on 12-11-2026 for Rs. 4,999 only."
+    assert mask_pii(benign)[0] == benign
+
+
+def test_hash_identifier_uses_keyed_hmac_sha256(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify hash_identifier uses keyed HMAC-SHA256 rather than unsalted SHA-256."""
+    raw = "9876543210"
+    unsalted = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+    monkeypatch.setenv("PII_HASH_SECRET", "zerorisk-hmac-secret-alpha-123456")
+    h1 = hash_identifier(raw)
+    h2 = hash_identifier(f"  {raw} ")
+    assert h1 == h2
+    assert len(h1) == 16
+    assert h1 != unsalted
+
+    monkeypatch.setenv("PII_HASH_SECRET", "zerorisk-hmac-secret-bravo-654321")
+    h3 = hash_identifier(raw)
+    assert h3 != h1
+    assert h3 != unsalted

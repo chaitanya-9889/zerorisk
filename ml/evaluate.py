@@ -47,6 +47,8 @@ from app.services.threat_intel import (  # noqa: E402
     lookup_ct_certificate_age,
 )
 from app.services.url_intel import (  # noqa: E402
+    ALL_OFFICIAL_BRAND_ROOTS,
+    BRAND_OFFICIAL_DOMAINS,
     UrlIntelResult,
     analyze_url_intel,
     compute_url_intel_floor_score,
@@ -61,7 +63,7 @@ from app.services.whois_service import (  # noqa: E402
 )
 from ml.features import extract_registrable_domain, extract_url_features, extract_url_signals  # noqa: E402
 from ml.predictor import predict_text, predict_url  # noqa: E402
-from ml.text_features import TextSignalTransformer  # noqa: E402
+from ml.text_features import TRUSTED_OFFICIAL_DOMAINS, TextSignalTransformer  # noqa: E402
 from ml.train_text import EMAIL_PATH, RANDOM_STATE as TEXT_SEED, SMS_PATH  # noqa: E402
 from ml.train_url import (  # noqa: E402
     DATA_PATH as URL_DATA_PATH,
@@ -429,6 +431,45 @@ def _score_stage_c_row(url: str, layer1_score: float, layer1_feats: list[dict[st
     }
 
 
+def _collect_code_referenced_domains() -> tuple[set[str], set[str]]:
+    """Collect hostnames and registrable roots referenced in app/ML brand and trusted domain lists."""
+    exact_hosts: set[str] = set()
+    roots: set[str] = set()
+
+    raw_domains: set[str] = set(ALL_OFFICIAL_BRAND_ROOTS) | set(TRUSTED_OFFICIAL_DOMAINS)
+    for official_tuple in BRAND_OFFICIAL_DOMAINS.values():
+        raw_domains.update(official_tuple)
+
+    for raw in raw_domains:
+        cleaned = str(raw).strip().lower().rstrip(".")
+        if cleaned.startswith("www."):
+            cleaned = cleaned[4:]
+        if not cleaned:
+            continue
+        exact_hosts.add(cleaned)
+        root = extract_registrable_domain(cleaned)
+        if root:
+            roots.add(root)
+    return exact_hosts, roots
+
+
+def _is_code_referenced_url(url: str, code_hosts: set[str], code_roots: set[str]) -> bool:
+    """Return True if a URL's hostname or registrable root overlaps app/ML domain reference lists."""
+    parseable = url if "://" in url else f"https://{url}"
+    try:
+        host = (urlsplit(parseable).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        host = ""
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return False
+    if host in code_hosts or any(host.endswith(f".{ref}") for ref in code_hosts):
+        return True
+    root = extract_registrable_domain(host)
+    return bool(root and root in code_roots)
+
+
 def _evaluate_temporal_url_holdout(
     train_domains: set[str],
     val_opt_thr: int,
@@ -442,26 +483,57 @@ def _evaluate_temporal_url_holdout(
     gemini_sample: int,
     ablation_cache_path: Path,
     refresh_stage_c: bool = False,
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     if not benign_path.exists():
         skipped = {"status": "skipped", "reason": "missing_benign_json"}
-        return {"stage_a": skipped, "stage_b": dict(skipped)}
+        return {"stage_a": skipped, "stage_b": dict(skipped)}, {}
 
+    code_hosts, code_roots = _collect_code_referenced_domains()
     raw_benign = json.loads(benign_path.read_text(encoding="utf-8"))
     unseen_benign: list[dict[str, str]] = []
     excluded_benign = 0
+    raw_overlap_roots: set[str] = set()
+    raw_overlap_count = 0
     for item in raw_benign:
         url = str(item["url"]).strip()
         root = extract_registrable_domain(url)
+        if _is_code_referenced_url(url, code_hosts, code_roots):
+            raw_overlap_count += 1
+            if root:
+                raw_overlap_roots.add(root)
         if train_domains and root in train_domains:
             excluded_benign += 1
             continue
         unseen_benign.append({"url": url, "category": str(item.get("category") or "benign")})
 
+    unseen_overlap_indices: set[int] = set()
+    unseen_overlap_roots: set[str] = set()
+    for b_idx, entry in enumerate(unseen_benign):
+        if _is_code_referenced_url(entry["url"], code_hosts, code_roots):
+            unseen_overlap_indices.add(b_idx)
+            root = extract_registrable_domain(entry["url"])
+            if root:
+                unseen_overlap_roots.add(root)
+
+    code_overlap_audit: dict[str, Any] = {
+        "code_referenced_domain_count": len(code_hosts),
+        "raw_benign_total": len(raw_benign),
+        "raw_overlapping_benign_url_count": raw_overlap_count,
+        "raw_overlapping_benign_roots": sorted(raw_overlap_roots),
+        "unseen_benign_total": len(unseen_benign),
+        "overlapping_benign_url_count": len(unseen_overlap_indices),
+        "overlapping_benign_roots": sorted(unseen_overlap_roots),
+        "zero_code_overlap_benign_count": len(unseen_benign) - len(unseen_overlap_indices),
+        "note": (
+            "Overlapping benign hostnames appear in BRAND_OFFICIAL_DOMAINS (url_intel.py) "
+            "or TRUSTED_OFFICIAL_DOMAINS (text_features.py). Zero-code-overlap metrics exclude them."
+        ),
+    }
+
     if use_snapshot is not None:
         if not use_snapshot.exists():
             skipped = {"status": "skipped", "reason": "missing_snapshot"}
-            return {"stage_a": skipped, "stage_b": dict(skipped)}
+            return {"stage_a": skipped, "stage_b": dict(skipped)}, code_overlap_audit
         snap = json.loads(use_snapshot.read_text(encoding="utf-8"))
         raw_phish = list(snap.get("urls") or [])
         source_counts = dict(snap.get("source_counts") or {})
@@ -511,11 +583,17 @@ def _evaluate_temporal_url_holdout(
 
     if not sampled_phish or not unseen_benign:
         skipped = {"status": "skipped", "reason": "insufficient_live_phishing_or_benign"}
-        return {"stage_a": skipped, "stage_b": dict(skipped)}
+        return {"stage_a": skipped, "stage_b": dict(skipped)}, code_overlap_audit
 
     eval_urls = [p["url"] for p in sampled_phish] + [b["url"] for b in unseen_benign]
     eval_labels = [1] * len(sampled_phish) + [0] * len(unseen_benign)
     eval_meta = [p["source"] for p in sampled_phish] + [b["category"] for b in unseen_benign]
+    n_phish = len(sampled_phish)
+    strict_indices = list(range(n_phish)) + [
+        n_phish + b_idx
+        for b_idx in range(len(unseen_benign))
+        if b_idx not in unseen_overlap_indices
+    ]
 
     eval_roots = {extract_registrable_domain(u) for u in eval_urls}
     shared_with_train = len(eval_roots & train_domains) if train_domains else 0
@@ -573,6 +651,27 @@ def _evaluate_temporal_url_holdout(
         m50["at_val_optimal_threshold"] = {
             k: mval[k] for k in ("threshold", "precision", "precision_ci95", "recall", "recall_ci95", "f1", "false_positive_rate", "fpr_ci95", "confusion_matrix")
         }
+        if strict_indices and len(strict_indices) < len(eval_urls):
+            s_labels = [eval_labels[i] for i in strict_indices]
+            s_scores = [scores[i] for i in strict_indices]
+            s_urls = [eval_urls[i] for i in strict_indices]
+            s_meta = [eval_meta[i] for i in strict_indices]
+            ms = _compute_threshold_metrics(s_labels, s_scores, threshold=50.0, items=s_urls, meta=s_meta)
+            m50["zero_code_overlap_subset"] = {
+                k: ms[k]
+                for k in (
+                    "samples",
+                    "precision",
+                    "precision_ci95",
+                    "recall",
+                    "recall_ci95",
+                    "f1",
+                    "false_positive_rate",
+                    "fpr_ci95",
+                    "roc_auc",
+                    "confusion_matrix",
+                )
+            }
         if extra:
             m50.update(extra)
         return m50
@@ -583,7 +682,7 @@ def _evaluate_temporal_url_holdout(
     }
 
     if not run_full_ablation:
-        return out
+        return out, code_overlap_audit
 
     cache: dict[str, Any] = {}
     if ablation_cache_path.exists():
@@ -749,7 +848,11 @@ def _evaluate_temporal_url_holdout(
 
     d_m50 = _compute_threshold_metrics(d_labels, stage_d_scores, threshold=50.0, items=d_urls, meta=d_meta)
     d_m50["status"] = "ok"
-    d_m50["layer"] = "Stage C (Feeds OFF) + Gemini Layer 2 (Stratified Sample)"
+    d_m50["layer"] = "Stage C (Feeds OFF) + Gemini Layer 2 (Exploratory 40-URL Subsample)"
+    d_m50["subsample_note"] = (
+        "Exploratory stratified subsample with wide 95% Wilson CIs; "
+        "ml/eval_ablation_cache.json is gitignored — pass --refresh-stage-c for fresh live Gemini calls."
+    )
     d_m50["gemini_sample_size"] = len(sample_indices)
     d_m50["gemini_calls_made"] = gemini_calls_made
     d_m50["gemini_cache_hits"] = gemini_cache_hits
@@ -779,14 +882,15 @@ def _evaluate_temporal_url_holdout(
         extra={
             "layer": "Stage C + Live OpenPhish/Phishunt Feeds ON",
             "source_overlap_warning": (
-                "Temporal phishing URLs originate from OpenPhish/Phishunt; treat Stages C & D (Feeds OFF) "
-                "as the true zero-overlap generalization numbers."
+                "Circular feed-integration sanity check (not generalization accuracy): "
+                "temporal phishing URLs originate from OpenPhish/Phishunt. "
+                "Treat Stages A–C (Feeds OFF) as the zero-overlap generalization numbers."
             ),
         },
     )
 
     _flush_cache()
-    return out
+    return out, code_overlap_audit
 
 
 def _evaluate_deduplicated_text_csv() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -967,6 +1071,17 @@ def _print_summary(results: dict[str, Any]) -> None:
         )
         print(f"Note: {audit['note']}")
 
+    code_audit = results.get("benign_code_overlap_audit") or {}
+    if code_audit:
+        print("\n=== Benign Hostname Code-Overlap Audit ===")
+        print(
+            f"Code-referenced domains={code_audit['code_referenced_domain_count']} | "
+            f"Overlapping unseen benign={code_audit['overlapping_benign_url_count']}/{code_audit['unseen_benign_total']} "
+            f"(raw={code_audit['raw_overlapping_benign_url_count']}/{code_audit['raw_benign_total']}) | "
+            f"Strict zero-code-overlap benign={code_audit['zero_code_overlap_benign_count']}"
+        )
+        print(f"Overlapping roots: {', '.join(code_audit['overlapping_benign_roots'])}")
+
     print("\n=== ZeroRisk Leak-Free ML Benchmark Summary (95% Wilson CIs) ===")
     header = (
         f"{'Benchmark':<38} {'N':>5} {'Prec':>7} {'Rec':>7} {'F1':>7} {'FPR':>7} "
@@ -998,6 +1113,14 @@ def _print_summary(results: dict[str, Any]) -> None:
                 f"  -> val_opt thr={vt['threshold']}: Prec={vt['precision']:.4f} "
                 f"Rec={vt['recall']:.4f} F1={vt['f1']:.4f} FPR={vt['false_positive_rate']:.4f}"
             )
+        if "zero_code_overlap_subset" in block:
+            zs = block["zero_code_overlap_subset"]
+            print(
+                f"  -> zero-code-overlap (N={zs['samples']}): Prec={zs['precision']:.4f} "
+                f"Rec={zs['recall']:.4f} F1={zs['f1']:.4f} FPR={zs['false_positive_rate']:.4f}"
+            )
+        if block.get("subsample_note"):
+            print(f"  [NOTE] {block['subsample_note']}")
         if block.get("source_overlap_warning"):
             print(f"  [WARNING] {block['source_overlap_warning']}")
 
@@ -1017,7 +1140,7 @@ def main() -> None:
     args = parser.parse_args()
 
     url_grouped, train_domains, val_opt_thr, shape_diag = _evaluate_domain_grouped_url()
-    temporal_blocks = _evaluate_temporal_url_holdout(
+    temporal_blocks, code_overlap_audit = _evaluate_temporal_url_holdout(
         train_domains,
         val_opt_thr,
         shape_diag,
@@ -1047,6 +1170,7 @@ def main() -> None:
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "url_shape_diagnostic": shape_diag,
+        "benign_code_overlap_audit": code_overlap_audit,
         "csv_template_leak_audit": csv_audit,
         "benchmarks": benchmarks,
     }
