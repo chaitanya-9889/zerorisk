@@ -388,7 +388,20 @@ def predict_text(text: str) -> dict[str, Any]:
     # 1. Domain & structural security signals
     signal_summary = extract_text_signals(text)
     lure_tld = _has_suspicious_tld_financial_lure(text, signal_summary)
-    if _is_safety_advisory(text, signal_summary):
+    otp_feature: dict[str, Any] | None = None
+    if _is_benign_outbound_otp(text, signal_summary):
+        risk_score = min(risk_score, 12)
+        otp_feature = {
+            "feature_name": "outbound_otp_delivery",
+            "feature_value": "True",
+            "impact_score": -0.9,
+            "description": (
+                "Outbound OTP/2FA delivery (Android SMS Retriever or anti-share notice) with "
+                "no URLs, no callback phone numbers, and no payment/reply requests."
+            ),
+        }
+        candidates.append(otp_feature)
+    elif _is_safety_advisory(text, signal_summary):
         risk_score = min(risk_score, 18)
         candidates.append(
             {
@@ -437,19 +450,6 @@ def predict_text(text: str) -> dict[str, Any]:
                 "description": (
                     "Contains coercive Hinglish phishing/disconnection or credential-harvesting phrasing "
                     "(e.g., account block, utility cutoff, link click, or OTP/UPI PIN demand)."
-                ),
-            }
-        )
-    elif _is_benign_outbound_otp(text, signal_summary):
-        risk_score = min(risk_score, 12)
-        candidates.append(
-            {
-                "feature_name": "outbound_otp_delivery",
-                "feature_value": "True",
-                "impact_score": -0.9,
-                "description": (
-                    "Outbound OTP/2FA delivery (Android SMS Retriever or anti-share notice) with "
-                    "no URLs, no callback phone numbers, and no payment/reply requests."
                 ),
             }
         )
@@ -531,7 +531,14 @@ def predict_text(text: str) -> dict[str, Any]:
             }
         )
 
+    top_features = _select_top_explanations(candidates, risk_score)
+    if otp_feature is not None and not any(f["feature_name"] == "outbound_otp_delivery" for f in top_features):
+        if len(top_features) >= MAX_EXPLANATIONS:
+            top_features[-1] = otp_feature
+        else:
+            top_features.append(otp_feature)
+
     return {
         "risk_score": risk_score,
-        "top_features": _select_top_explanations(candidates, risk_score),
+        "top_features": top_features,
     }
