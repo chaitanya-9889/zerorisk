@@ -307,18 +307,39 @@ function renderScanResult(scan) {
   }
 
   const score = Math.max(0, Math.min(100, Math.round(Number(scan.risk_score || 0))))
-  const level = scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')
-  const toneClass = score >= 70 ? 'tone-high' : score >= 30 ? 'tone-medium' : 'tone-low'
-  const fillColor = score >= 70 ? '#ef4444' : score >= 30 ? '#f59e0b' : '#10b981'
+  const vStatus = scan.verification_status || 'complete'
+  const failedChecks = Array.isArray(scan.failed_checks) ? scan.failed_checks : []
+  const isIncomplete = vStatus === 'partial' || vStatus === 'degraded'
+  const level =
+    isIncomplete && score < 40
+      ? 'Incomplete Check'
+      : `${scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')} Risk`
+  const toneClass =
+    score >= 70
+      ? 'tone-high'
+      : score >= 30 || isIncomplete
+        ? 'tone-medium'
+        : 'tone-low'
+  const fillColor =
+    score >= 70 ? '#ef4444' : score >= 30 || isIncomplete ? '#f59e0b' : '#10b981'
 
   resultScore.textContent = `${score} / 100`
   resultScore.className = `score-value ${toneClass}`
-  resultLevel.textContent = `${level} Risk`
+  resultLevel.textContent = level
   resultLevel.className = `pill ${toneClass}`
   resultMeterFill.style.width = `${score}%`
   resultMeterFill.style.background = fillColor
 
   resultBadges.textContent = ''
+  if (isIncomplete) {
+    const incBadge = document.createElement('span')
+    incBadge.className = 'info-badge info-badge-warn'
+    incBadge.textContent =
+      failedChecks.length > 0
+        ? `Incomplete check: ${failedChecks.join(', ')}`
+        : "Incomplete check — couldn't fully verify"
+    resultBadges.appendChild(incBadge)
+  }
   if (scan.channel === 'image') {
     const visBadge = document.createElement('span')
     visBadge.className = 'info-badge'

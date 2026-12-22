@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import socket
 import time
@@ -11,15 +12,17 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import delete, func, select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Report, ReportChannel, ReportStatus, ReviewLog, RiskFeature, User, WhoisData
+from app.models import Report, ReportChannel, ReportStatus, ReviewLog, RiskFeature, User, UserRole, WhoisData
 from app.routers.reports import _compute_risk_level
 from app.schemas.whois import WhoisResponse
 from app.services.clustering import attach_wave_clusters
@@ -56,12 +59,24 @@ def _register_and_login(
     password: str,
     role: str = "User",
 ) -> tuple[int, dict[str, str]]:
-    reg = client.post("/auth/register", json={"email": email, "password": password, "role": role})
+    reg = client.post("/auth/register", json={"email": email, "password": password})
     assert reg.status_code == 201, reg.text
     uid = reg.json()["id"]
+    if role != "User":
+        with SessionLocal() as db:
+            user = db.get(User, uid)
+            assert user is not None
+            user.role = UserRole(role)
+            db.commit()
     login = client.post("/auth/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text
     return uid, {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
+def _make_sample_image_bytes(fmt: str) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (34, 211, 238)).save(buf, format=fmt)
+    return buf.getvalue()
 
 
 def _cleanup(
@@ -352,15 +367,15 @@ def test_blackbox_ep_bva_image_upload_mime_and_size(monkeypatch: pytest.MonkeyPa
             )
             user_ids.append(uid)
 
-            # Allowed MIME types under 5 MB -> 201
-            for mime, filename in (
-                ("image/png", "sample.png"),
-                ("image/jpeg", "sample.jpg"),
-                ("image/webp", "sample.webp"),
+            # Allowed MIME types under 5 MB with matching magic bytes -> 201
+            for mime, filename, payload_bytes in (
+                ("image/png", "sample.png", MINIMAL_PNG_BYTES),
+                ("image/jpeg", "sample.jpg", _make_sample_image_bytes("JPEG")),
+                ("image/webp", "sample.webp", _make_sample_image_bytes("WEBP")),
             ):
                 res = client.post(
                     "/reports/submit-image",
-                    files={"file": (filename, MINIMAL_PNG_BYTES, mime)},
+                    files={"file": (filename, payload_bytes, mime)},
                     headers=headers,
                 )
                 assert res.status_code == 201, res.text
@@ -563,9 +578,12 @@ def test_whitebox_url_intel_branches(monkeypatch: pytest.MonkeyPatch) -> None:
     real_head = httpx.Client.head
 
     def branch_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        parsed = urlsplit(str(url))
+        headers = kwargs.get("headers") or {}
+        host = headers.get("Host") or headers.get("host") or parsed.netloc
+        target = f"{parsed.scheme}://{host}{parsed.path or '/'}"
         if target == "https://direct.example/ok":
             return httpx.Response(status_code=200)
         if target == "https://bit.ly/chain1":

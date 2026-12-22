@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import re
 import sys
+import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -18,6 +21,7 @@ if REPO_ROOT not in sys.path:
 from ml.features import ParsedUrlSignals, extract_registered_root, extract_url_signals  # noqa: E402
 from ml.predictor import predict_text, predict_url  # noqa: E402
 
+from ..core.rate_limit import limit_reports_by_user  # noqa: E402
 from ..core.security import get_current_user  # noqa: E402
 from ..database import get_db  # noqa: E402
 from ..models import Report, ReportChannel, ReportStatus, RiskFeature, User, UserRole  # noqa: E402
@@ -35,6 +39,7 @@ from ..services.ai_verifier import (  # noqa: E402
     AIVerificationResult,
     GeminiServiceUnavailableError,
     ImageVerificationResult,
+    detect_prompt_injection,
     verify_image_with_gemini,
     verify_with_gemini,
 )
@@ -44,14 +49,21 @@ from ..services.clustering import (  # noqa: E402
     summarize_top_waves,
     to_wave_cluster_response,
 )
-from ..services.lifecycle import build_report_detail_response  # noqa: E402
+from ..services.lifecycle import (  # noqa: E402
+    build_report_detail_response,
+    compute_verification_status,
+)
+from ..services.pii_masker import defang_text, extract_pii_hashes, mask_pii  # noqa: E402
 from ..services.qr_decoder import decode_qr_payloads  # noqa: E402
 from ..services.threat_intel import (  # noqa: E402
     build_ct_feature,
     build_layer3_threat_feature,
     check_threat_feeds,
+    consume_last_ct_failed,
+    consume_last_feed_failed,
     evaluate_dom_signals,
     lookup_ct_certificate_age,
+    reset_threat_intel_failures,
 )
 from ..services.url_intel import (  # noqa: E402
     UrlIntelResult,
@@ -71,7 +83,9 @@ YOUNG_MIRROR_AGE_DAYS = 90
 _ROTATING_MIRROR_SLD_RE = re.compile(r"^[a-z0-9]{3,14}$")
 ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
 MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 16_000_000
 IMAGE_READ_CHUNK_BYTES = 64 * 1024
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 def _is_clean_same_domain_upgrade(intel: UrlIntelResult | None) -> bool:
@@ -217,12 +231,10 @@ def _should_invoke_layer2(
 
 
 def _compute_hybrid_score(layer1_score: int, ai_result: AIVerificationResult | None) -> float:
-    """Use Gemini's clear intent verdict when decisive; blend when Gemini is mid-band."""
+    """Enforce strict monotonic Layer 2 scoring: Gemini may raise risk, never lower below Layer 1."""
     if ai_result is None:
         return float(layer1_score)
-    if ai_result.risk_score < 30 or ai_result.risk_score >= 70:
-        return float(ai_result.risk_score)
-    return float(round(0.7 * ai_result.risk_score + 0.3 * layer1_score))
+    return float(max(layer1_score, ai_result.risk_score))
 
 
 def _analyze_url_with_redirects(raw_url: str) -> tuple[int, list[dict], UrlIntelResult]:
@@ -370,11 +382,12 @@ def _run_text_or_url_pipeline(
     channel: ReportChannel,
     content: str,
     dom_signals: dict[str, object] | None = None,
-) -> tuple[float, list[RiskFeature], WhoisResponse | None, UrlIntelResult | None]:
-    """Run Layer 1 ML, URL intel, WHOIS, gated Layer 3/CT checks, calibration, and Layer 2 Gemini."""
+) -> tuple[float, list[RiskFeature], WhoisResponse | None, UrlIntelResult | None, str, str, list[str]]:
+    """Run Layer 1 ML, PII masking, prompt-injection defense, WHOIS, Layer 3, and Layer 2 Gemini."""
     url_intel_result: UrlIntelResult | None = None
     url_intel_features: list[dict] = []
     layer3_features: list[dict] = []
+    failed_checks: list[str] = []
     whois_target = content
     ssrf_only_blocked = False
     threat_feed_matched = False
@@ -387,12 +400,40 @@ def _run_text_or_url_pipeline(
     ct_boost = 0.0
     dom_feats: list[dict] = []
     dom_boost = 0.0
+    injection_hits: list[str] = []
     orig_signals: ParsedUrlSignals | None = None
     final_signals: ParsedUrlSignals | None = None
+
+    reset_threat_intel_failures()
+
+    # Extract non-reversible PII hashes before masking so wave clustering works with zero raw PII.
+    pii_hash_features: list[dict] = []
+    if channel in (ReportChannel.SMS, ReportChannel.EMAIL):
+        masked_content, _ = mask_pii(content)
+        for feat_name, prefixed_hash in extract_pii_hashes(content):
+            pii_hash_features.append(
+                {
+                    "feature_name": feat_name,
+                    "feature_value": prefixed_hash,
+                    "impact_score": 0.0,
+                    "description": "Non-reversible SHA-256 hash used solely for privacy-preserving wave clustering.",
+                }
+            )
+    else:
+        masked_content = content
+
+    if channel in (ReportChannel.SMS, ReportChannel.EMAIL):
+        injection_hits.extend(detect_prompt_injection(content))
+    if dom_signals:
+        for val in dom_signals.values():
+            if isinstance(val, str):
+                injection_hits.extend(detect_prompt_injection(val))
 
     if channel == ReportChannel.URL:
         layer1_score, layer1_features, url_intel_result = _analyze_url_with_redirects(content)
         url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        if url_intel_result.trace_status in ("timeout", "unreachable"):
+            failed_checks.append("url_intel")
         entry_url = url_intel_result.original_url or content
         whois_target = (
             url_intel_result.final_url
@@ -421,10 +462,18 @@ def _run_text_or_url_pipeline(
                 whois_resp = lookup_whois(db, whois_target)
             except ValueError:
                 whois_resp = None
+            if whois_resp is None or whois_resp.status == FALLBACK_STATUS:
+                failed_checks.append("whois")
 
+            reset_threat_intel_failures()
             feed_result = check_threat_feeds(whois_target)
+            feed_failed = consume_last_feed_failed()
             if not feed_result.get("matched") and whois_target != entry_url:
+                reset_threat_intel_failures()
                 feed_result = check_threat_feeds(entry_url)
+                feed_failed = feed_failed or consume_last_feed_failed()
+            if feed_failed:
+                failed_checks.append("threat_feeds")
             feed_feat = build_layer3_threat_feature(feed_result)
             if feed_feat is not None:
                 layer3_features.append(feed_feat)
@@ -451,7 +500,10 @@ def _run_text_or_url_pipeline(
             )
             is_borderline_missing_age = 25.0 <= pre_ct_floor <= 75.0 and domain_age_missing
             if whois_unavailable or is_borderline_missing_age:
+                reset_threat_intel_failures()
                 ct_info = lookup_ct_certificate_age(whois_target)
+                if consume_last_ct_failed():
+                    failed_checks.append("crt_sh")
                 ct_feat, ct_boost = build_ct_feature(ct_info)
                 if ct_feat is not None:
                     layer3_features.append(ct_feat)
@@ -489,7 +541,7 @@ def _run_text_or_url_pipeline(
 
     raw_layer1_score = layer1_score
     ai_result: AIVerificationResult | None = None
-    if _should_invoke_layer2(
+    layer2_invoked = _should_invoke_layer2(
         channel,
         raw_layer1_score,
         clean_infra=clean_infra,
@@ -497,7 +549,8 @@ def _run_text_or_url_pipeline(
         has_suspicious_tld=has_suspicious_tld,
         has_cross_domain_redirect=cross_domain_redirect,
         rotating_mirror_hit=bool(rotating_mirror_root),
-    ):
+    )
+    if layer2_invoked:
         if channel == ReportChannel.URL:
             extra_ai_signals: list[str] = []
             if clean_infra and whois_age is not None and whois_age >= MATURE_DOMAIN_AGE_DAYS:
@@ -518,22 +571,16 @@ def _run_text_or_url_pipeline(
                 gemini_kwargs["extra_signals"] = extra_ai_signals
             ai_result = verify_with_gemini(**gemini_kwargs)
         else:
+            # Always send PII-masked text to Gemini so OTPs, accounts, phones, and VPAs never leave server.
             ai_result = verify_with_gemini(
                 channel=channel.value,
-                content=content,
+                content=masked_content,
             )
+        if ai_result is None:
+            failed_checks.append("gemini")
 
-    clean_contradiction_trusted_ai = (
-        channel == ReportChannel.URL
-        and ai_result is not None
-        and clean_infra
-        and raw_layer1_score > URL_AMBIGUOUS_HIGH
-        and ai_result.risk_score <= 25
-    )
-    if clean_contradiction_trusted_ai and ai_result is not None:
-        final_score = float(ai_result.risk_score)
-    else:
-        final_score = _compute_hybrid_score(raw_layer1_score, ai_result)
+    # Strict monotonic scoring: Gemini may raise risk, never lower below Layer 1 or deterministic floors.
+    final_score = _compute_hybrid_score(raw_layer1_score, ai_result)
 
     if url_intel_result is not None:
         final_score = max(final_score, float(compute_url_intel_floor_score(url_intel_result)))
@@ -552,8 +599,7 @@ def _run_text_or_url_pipeline(
             and not ai_high_alarm
         ):
             discount = 35.0 if whois_age >= 1095 else 15.0
-            if ai_result is None or ai_result.risk_score > 25:
-                final_score = max(0.0, final_score - discount)
+            final_score = max(0.0, final_score - discount)
             domain_label = whois_resp.domain if whois_resp is not None else "domain"
             years_approx = round(whois_age / 365.0, 1)
             layer3_features.append(
@@ -606,7 +652,31 @@ def _run_text_or_url_pipeline(
     if dom_boost > 0:
         final_score = min(100.0, max(0.0, final_score + dom_boost))
 
+    # Deterministic prompt-injection penalty applies regardless of Gemini's returned score.
+    if injection_hits:
+        unique_hits = list(dict.fromkeys(injection_hits))
+        already_flagged = any(f.get("feature_name") == "hidden_prompt_injection" for f in layer3_features)
+        if not already_flagged:
+            layer3_features.append(
+                {
+                    "feature_name": "hidden_prompt_injection",
+                    "feature_value": ", ".join(unique_hits)[:255],
+                    "impact_score": 0.95,
+                    "description": (
+                        "Detected prompt-injection override instructions attempting to force a "
+                        "safe verdict during automated analysis."
+                    ),
+                }
+            )
+        final_score = min(100.0, final_score + 25.0)
+
     final_score = max(0.0, min(100.0, final_score))
+
+    unique_failed = list(dict.fromkeys(failed_checks))
+    verification_status = compute_verification_status(channel, unique_failed)
+
+    if pii_hash_features:
+        layer3_features.extend(pii_hash_features)
 
     whois_feature = _build_whois_feature(whois_resp) if channel == ReportChannel.URL else None
     features = _build_report_features(
@@ -617,8 +687,28 @@ def _run_text_or_url_pipeline(
         url_intel_features=url_intel_features,
         layer3_features=layer3_features,
     )
+    if unique_failed:
+        features.append(
+            RiskFeature(
+                feature_name="incomplete_verification",
+                feature_value=", ".join(unique_failed)[:255],
+                impact_score=0.0,
+                description=(
+                    f"One or more verification checks did not complete ({', '.join(unique_failed)}). "
+                    "Treat low scores cautiously until all checks succeed."
+                ),
+            )
+        )
 
-    return final_score, features, whois_resp, url_intel_result
+    return (
+        final_score,
+        features,
+        whois_resp,
+        url_intel_result,
+        masked_content,
+        verification_status,
+        unique_failed,
+    )
 
 
 def _compute_risk_level(risk_score: float) -> str:
@@ -633,16 +723,30 @@ def _compute_risk_level(risk_score: float) -> str:
 def quick_scan_report(
     payload: ReportSubmitRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(limit_reports_by_user),
 ) -> QuickScanResponse:
     """Stateless URL/SMS/email risk evaluation for the Chrome Extension (no Neon report insert)."""
-    final_score, features, whois_resp, url_intel_result = _run_text_or_url_pipeline(
+    (
+        final_score,
+        features,
+        whois_resp,
+        url_intel_result,
+        masked_content,
+        verification_status,
+        failed_checks,
+    ) = _run_text_or_url_pipeline(
         db=db,
         channel=payload.channel,
         content=payload.content,
         dom_signals=payload.dom_signals,
     )
-    ordered_features = sorted(features, key=lambda item: float(item.impact_score), reverse=True)
+    ordered_features = sorted(
+        features,
+        key=lambda item: (
+            1 if item.feature_name == "incomplete_verification" else 0,
+            -float(item.impact_score),
+        ),
+    )
     serialized_features = [
         RiskFeatureResponse(
             id=idx,
@@ -658,12 +762,14 @@ def quick_scan_report(
     )
     return QuickScanResponse(
         channel=payload.channel,
-        content=payload.content,
+        content=masked_content,
         risk_score=final_score,
         risk_level=_compute_risk_level(final_score),
         risk_features=serialized_features,
         whois=whois_resp,
         url_intel=url_intel_resp,
+        verification_status=verification_status,
+        failed_checks=failed_checks,
     )
 
 
@@ -677,6 +783,8 @@ def _persist_scored_report(
     features: list[RiskFeature],
     whois_resp: WhoisResponse | None = None,
     url_intel_result: UrlIntelResult | None = None,
+    verification_status: str = "complete",
+    failed_checks: list[str] | None = None,
 ) -> ReportDetailResponse:
     """Persist an Auto-scored report and features in one commit without post-commit reloads."""
     now = datetime.now(timezone.utc)
@@ -712,6 +820,8 @@ def _persist_scored_report(
         whois=whois_resp,
         url_intel=url_intel_resp,
         review_logs=[],
+        verification_status=verification_status,
+        failed_checks=list(failed_checks or []),
     )
     db.commit()
     return response
@@ -721,11 +831,19 @@ def _persist_scored_report(
 def submit_report(
     payload: ReportSubmitRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(limit_reports_by_user),
 ) -> ReportDetailResponse:
     """Submit a URL, SMS, or email for explainable ML scoring and optional WHOIS/URL-intel enrichment."""
     submitter_id = current_user.id
-    final_score, features, whois_resp, url_intel_result = _run_text_or_url_pipeline(
+    (
+        final_score,
+        features,
+        whois_resp,
+        url_intel_result,
+        masked_content,
+        verification_status,
+        failed_checks,
+    ) = _run_text_or_url_pipeline(
         db=db,
         channel=payload.channel,
         content=payload.content,
@@ -735,16 +853,81 @@ def submit_report(
         db=db,
         user_id=submitter_id,
         channel=payload.channel,
-        content=payload.content,
+        content=masked_content,
         risk_score=final_score,
         features=features,
         whois_resp=whois_resp,
         url_intel_result=url_intel_result,
+        verification_status=verification_status,
+        failed_checks=failed_checks,
     )
 
 
+def _matches_image_magic_bytes(image_bytes: bytes, mime_type: str) -> bool:
+    """Verify uploaded file header signature matches PNG, JPEG, or WEBP magic bytes."""
+    if mime_type == "image/png":
+        return image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime_type == "image/jpeg":
+        return image_bytes.startswith(b"\xff\xd8\xff")
+    if mime_type == "image/webp":
+        return len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP"
+    return False
+
+
+def _sanitize_and_strip_image_metadata(image_bytes: bytes, mime_type: str) -> tuple[bytes, str]:
+    """Verify pixel dimensions against decompression bombs and re-encode with all EXIF/GPS stripped."""
+    fmt_map = {
+        "image/png": ("PNG", "image/png"),
+        "image/jpeg": ("JPEG", "image/jpeg"),
+        "image/webp": ("WEBP", "image/webp"),
+    }
+    target_format, out_mime = fmt_map[mime_type]
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(image_bytes)) as img:
+                width, height = img.size
+                if width <= 0 or height <= 0 or (width * height) > MAX_IMAGE_PIXELS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Image dimensions exceed the maximum allowed pixel limit (16 MP).",
+                    )
+                transposed = ImageOps.exif_transpose(img)
+                if target_format == "JPEG" and transposed.mode not in ("RGB", "L"):
+                    working = transposed.convert("RGB")
+                elif transposed.mode in ("RGBA", "RGB", "L", "LA"):
+                    working = transposed.copy()
+                else:
+                    working = transposed.convert("RGBA" if target_format == "PNG" else "RGB")
+
+                # Rebuilding from raw pixels ensures zero EXIF, GPS, IPTC, XMP, or PNG text chunks survive.
+                clean_img = Image.frombytes(working.mode, working.size, working.tobytes())
+                out_buf = io.BytesIO()
+                save_kwargs: dict[str, object] = {}
+                if target_format == "JPEG":
+                    save_kwargs["quality"] = 90
+                elif target_format == "PNG":
+                    save_kwargs["optimize"] = False
+                clean_img.save(out_buf, format=target_format, **save_kwargs)
+                return out_buf.getvalue(), out_mime
+    except HTTPException:
+        raise
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is corrupted, oversized in dimensions, or not a valid image.",
+        ) from exc
+
+
 def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
-    """Validate allowed image MIME type and read upload safely in chunks capped at 5 MB."""
+    """Validate MIME type, 5 MB chunked cap, magic bytes, pixel cap, and strip EXIF/GPS metadata."""
     mime_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     if mime_type not in ALLOWED_IMAGE_MIME_TYPES:
         raise HTTPException(
@@ -773,7 +956,12 @@ def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded image file is empty.",
         )
-    return image_bytes, mime_type
+    if not _matches_image_magic_bytes(image_bytes, mime_type):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file signature does not match a valid PNG, JPEG, or WEBP image.",
+        )
+    return _sanitize_and_strip_image_metadata(image_bytes, mime_type)
 
 
 def _format_decoded_qr_summary(decoded_qrs: list[dict]) -> str:
@@ -856,18 +1044,23 @@ def submit_image_report(
     file: UploadFile = File(...),
     context_note: str | None = Form(default=None),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(limit_reports_by_user),
 ) -> ReportDetailResponse:
     """Analyze an uploaded screenshot or QR code using local QR decoding, Gemini Vision, and URL intel."""
     image_bytes, mime_type = _read_validated_image_upload(file)
     cleaned_note = context_note.strip()[:500] if context_note and context_note.strip() else None
+    masked_note = mask_pii(cleaned_note)[0] if cleaned_note else None
     decoded_qrs = decode_qr_payloads(image_bytes)
+
+    injection_hits: list[str] = detect_prompt_injection(cleaned_note)
+    for qr in decoded_qrs:
+        injection_hits.extend(detect_prompt_injection(str(qr.get("text") or "")))
 
     try:
         ai_result = verify_image_with_gemini(
             image_bytes=image_bytes,
             mime_type=mime_type,
-            context_note=cleaned_note,
+            context_note=masked_note,
             decoded_qrs=decoded_qrs,
         )
     except GeminiServiceUnavailableError as exc:
@@ -876,28 +1069,64 @@ def submit_image_report(
             detail=str(exc),
         ) from exc
 
+    injection_hits.extend(detect_prompt_injection(ai_result.extracted_text))
+    injection_hits.extend(detect_prompt_injection(ai_result.verdict_summary))
+
     merged_urls = _merge_extracted_image_urls(decoded_qrs, ai_result.extracted_urls)
     http_urls = [u for u in merged_urls if u.lower().startswith(("http://", "https://"))]
     url_intel_result: UrlIntelResult | None = None
     url_intel_features: list[dict] = []
     high_impact_url_ml_features: list[dict] = []
+    layer3_features: list[dict] = []
+    failed_checks: list[str] = []
     final_risk_score = float(ai_result.risk_score)
 
     if http_urls:
         first_url = http_urls[0]
         url_ml_score, url_ml_features, url_intel_result = _analyze_url_with_redirects(first_url)
         url_intel_features = build_url_intel_feature_dicts(url_intel_result)
+        if url_intel_result.trace_status in ("timeout", "unreachable"):
+            failed_checks.append("url_intel")
         url_effective_score = max(url_ml_score, compute_url_intel_floor_score(url_intel_result))
         final_risk_score = max(final_risk_score, float(url_effective_score))
         high_impact_url_ml_features = [
             f for f in url_ml_features if abs(float(f.get("impact_score", 0.0))) >= 0.25
         ][:2]
 
-    summary_text = _build_concise_image_summary(
+    if injection_hits:
+        unique_hits = list(dict.fromkeys(injection_hits))
+        layer3_features.append(
+            {
+                "feature_name": "hidden_prompt_injection",
+                "feature_value": ", ".join(unique_hits)[:255],
+                "impact_score": 0.95,
+                "description": (
+                    "Detected prompt-injection override instructions inside uploaded image text, "
+                    "QR payload, or context note."
+                ),
+            }
+        )
+        final_risk_score = min(100.0, final_risk_score + 25.0)
+
+    raw_summary_text = _build_concise_image_summary(
         ai_result=ai_result,
         decoded_qrs=decoded_qrs,
         merged_urls=merged_urls,
     )
+    for feat_name, prefixed_hash in extract_pii_hashes(raw_summary_text):
+        layer3_features.append(
+            {
+                "feature_name": feat_name,
+                "feature_value": prefixed_hash,
+                "impact_score": 0.0,
+                "description": "Non-reversible SHA-256 hash used solely for privacy-preserving wave clustering.",
+            }
+        )
+    summary_text = mask_pii(raw_summary_text)[0][:1000]
+
+    unique_failed = list(dict.fromkeys(failed_checks))
+    verification_status = compute_verification_status(ReportChannel.IMAGE, unique_failed)
+
     submitter_id = current_user.id
     features = _build_report_features(
         report_id=None,
@@ -905,7 +1134,20 @@ def submit_image_report(
         ai_result=ai_result,
         whois_feature=None,
         url_intel_features=url_intel_features,
+        layer3_features=layer3_features,
     )
+    if unique_failed:
+        features.append(
+            RiskFeature(
+                feature_name="incomplete_verification",
+                feature_value=", ".join(unique_failed)[:255],
+                impact_score=0.0,
+                description=(
+                    f"One or more verification checks did not complete ({', '.join(unique_failed)}). "
+                    "Treat low scores cautiously until all checks succeed."
+                ),
+            )
+        )
     return _persist_scored_report(
         db=db,
         user_id=submitter_id,
@@ -915,6 +1157,8 @@ def submit_image_report(
         features=features,
         whois_resp=None,
         url_intel_result=url_intel_result,
+        verification_status=verification_status,
+        failed_checks=unique_failed,
     )
 
 
@@ -980,10 +1224,16 @@ def get_community_feed(
     for row in rows:
         top_feats = [
             RiskFeatureResponse.model_validate(feat)
-            for feat in sorted(row.risk_features, key=lambda f: abs(f.impact_score), reverse=True)[:4]
+            for feat in sorted(
+                (f for f in row.risk_features if f.feature_name not in ("pii_upi_hash", "pii_contact_hash")),
+                key=lambda f: abs(f.impact_score),
+                reverse=True,
+            )[:4]
         ]
+        safe_content = defang_text(mask_pii(row.content)[0])
         summary = ReportSummaryResponse.model_validate(row).model_copy(
             update={
+                "content": safe_content,
                 "risk_features": top_feats,
                 "wave_cluster": to_wave_cluster_response(clusters[row.id]),
             }

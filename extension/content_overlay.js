@@ -307,13 +307,37 @@
     } else if (payload.state === 'RESULT' && payload.scan) {
       const scan = payload.scan
       const score = Math.round(Number(scan.risk_score || 0))
-      const level = scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')
-      const toneClass = score >= 70 ? 'zr-high' : score >= 30 ? 'zr-medium' : 'zr-low'
+      const vStatus = scan.verification_status || 'complete'
+      const failedChecks = Array.isArray(scan.failed_checks) ? scan.failed_checks : []
+      const isIncomplete = vStatus === 'partial' || vStatus === 'degraded'
+      const level =
+        isIncomplete && score < 40
+          ? 'Incomplete Check'
+          : `${scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')} Risk`
+      const toneClass =
+        score >= 70
+          ? 'zr-high'
+          : score >= 30 || isIncomplete
+            ? 'zr-medium'
+            : 'zr-low'
 
       const scoreRow = el('div', `zr-score-row ${toneClass}`)
       scoreRow.appendChild(el('span', 'zr-score-num', `${score}/100`))
-      scoreRow.appendChild(el('span', `zr-pill ${toneClass}`, `${level} Risk`))
+      scoreRow.appendChild(el('span', `zr-pill ${toneClass}`, level))
       body.appendChild(scoreRow)
+
+      if (isIncomplete) {
+        const suffix = failedChecks.length > 0 ? `: ${failedChecks.join(', ')}` : ''
+        body.appendChild(
+          el(
+            'div',
+            'zr-alert',
+            score < 40
+              ? `Incomplete Check — couldn't fully verify${suffix}`
+              : `Partial verification note${suffix}`,
+          ),
+        )
+      }
 
       if (channel === 'url') {
         const intel = scan.url_intel

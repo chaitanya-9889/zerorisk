@@ -45,6 +45,12 @@ class UserResponse(BaseModel):
     created_at: datetime
 
 
+class UserRoleUpdateRequest(BaseModel):
+    """Admin-only role reassignment payload."""
+
+    role: UserRole
+
+
 class TokenResponse(BaseModel):
     """JWT login response containing bearer token and authenticated user."""
 

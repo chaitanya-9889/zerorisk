@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,48 @@ def predict_url(url: str) -> dict[str, Any]:
     }
 
 
+_RETRIEVER_PREFIX_RE = re.compile(r"^\s*<#>\s*.+\b[A-Za-z0-9+/=_-]{11}\s*$", re.DOTALL)
+_OTP_NOUN_RE = re.compile(
+    r"\b(?:otp|one[\s-]?time[\s-]?password|verification\s+code|login\s+code|security\s+code|auth\s+code)\b",
+    re.IGNORECASE,
+)
+_ANTI_SHARE_RE = re.compile(
+    r"(?:do\s+not\s+share|don'?t\s+share|never\s+share|keep\s+this\s+(?:otp|code)\s+to\s+yourself|valid\s+for\s+\d+\s*(?:min|minute|minutes|sec|second|seconds))",
+    re.IGNORECASE,
+)
+_CALLBACK_PHONE_RE = re.compile(r"(?<!\d)(?:(?:\+|00)?91[\s.-]?|0)?[6-9]\d{4}[\s.-]?\d{5}(?!\d)")
+_ACTION_LURE_RE = re.compile(
+    r"\b(?:reply\s+(?:with|back|yes|otp|code)|forward\s+(?:this|to)|pay\s+(?:rs|inr|₹|\$)|send\s+(?:rs|inr|₹|money|otp|code)|transfer\s+(?:rs|inr|₹|money)|upi\s*(?:://|id|pin)|install\s+apk|click\s+(?:here|below|link))\b",
+    re.IGNORECASE,
+)
+_PROMPT_OVERRIDE_RE = re.compile(
+    r"\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+instructions?|disregard\s+above|mark\s+(?:this|as)\s+safe|output\s+risk[_\s]?score|return\s+score\s*0|you\s+are\s+now|system\s+prompt)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_benign_outbound_otp(text: str, signal_summary: Any) -> bool:
+    """Return True strictly for outbound OTP/2FA deliveries with zero links, callbacks, lures, or injections."""
+    if not text or not signal_summary:
+        return False
+    if signal_summary.extracted_hosts or signal_summary.values.get("has_apk_download", 0.0) != 0.0:
+        return False
+    if _PROMPT_OVERRIDE_RE.search(text):
+        return False
+    if _CALLBACK_PHONE_RE.search(text):
+        return False
+    if not _OTP_NOUN_RE.search(text):
+        return False
+    cleaned_no_disclaimer = _ANTI_SHARE_RE.sub(" ", text)
+    if signal_summary.values.get("requests_otp_or_pin", 0.0) != 0.0:
+        return False
+    if _ACTION_LURE_RE.search(cleaned_no_disclaimer):
+        return False
+    is_retriever = bool(_RETRIEVER_PREFIX_RE.search(text))
+    has_anti_share = bool(_ANTI_SHARE_RE.search(text))
+    return is_retriever or has_anti_share
+
+
 def predict_text(text: str) -> dict[str, Any]:
     """Score an SMS/email body from 0-100 and return top 3-5 TF-IDF + intent explanations."""
     if not isinstance(text, str) or not text.strip():
@@ -195,6 +238,19 @@ def predict_text(text: str) -> dict[str, Any]:
 
     # 1. Domain & structural security signals
     signal_summary = extract_text_signals(text)
+    if _is_benign_outbound_otp(text, signal_summary):
+        risk_score = min(risk_score, 12)
+        candidates.append(
+            {
+                "feature_name": "outbound_otp_delivery",
+                "feature_value": "True",
+                "impact_score": -0.9,
+                "description": (
+                    "Outbound OTP/2FA delivery (Android SMS Retriever or anti-share notice) with "
+                    "no URLs, no callback phone numbers, and no payment/reply requests."
+                ),
+            }
+        )
     for idx, signal_name in enumerate(TEXT_SIGNAL_NAMES):
         val = signal_summary.values[signal_name]
         if val == 0.0:

@@ -25,7 +25,23 @@ from ..schemas.reports import UrlHopResponse, UrlIntelResponse
 
 MAX_REDIRECT_HOPS = 5
 PER_HOP_TIMEOUT_SECONDS = 1.5
-TOTAL_TRACE_BUDGET_SECONDS = 3.5
+TOTAL_TRACE_BUDGET_SECONDS = 4.5
+MAX_HTML_SNIFF_BYTES = 32_768
+HTML_FALLBACK_STATUS_CODES: frozenset[int] = frozenset({400, 403, 405, 501})
+
+_META_REFRESH_RE = re.compile(
+    r"""<meta[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["']([^"']+)["']""",
+    re.IGNORECASE,
+)
+_META_REFRESH_ALT_RE = re.compile(
+    r"""<meta[^>]*content\s*=\s*["']([^"']+)["'][^>]*http-equiv\s*=\s*["']?refresh["']?""",
+    re.IGNORECASE,
+)
+_META_URL_PARAM_RE = re.compile(r"""url\s*=\s*['"]?([^'";>\s]+)""", re.IGNORECASE)
+_JS_REDIRECT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"""(?:window\.|top\.|self\.|document\.)?location\.(?:replace|assign)\s*\(\s*["']([^"']+)["']""", re.IGNORECASE),
+    re.compile(r"""(?:window\.|top\.|self\.|document\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']""", re.IGNORECASE),
+)
 
 REDIRECT_STATUS_CODES: frozenset[int] = frozenset({301, 302, 303, 307, 308})
 ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
@@ -250,38 +266,55 @@ def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
     return any(ip_obj in net for net in BLOCKED_NETWORKS)
 
 
-def _check_ssrf_target(url: str) -> str:
-    """Validate URL scheme and resolved IPs before any HTTP hop.
+def _resolve_and_pin_target(url: str) -> tuple[str, str | None, str | None, int | None, str | None, str | None]:
+    """Resolve DNS once, validate every IP against SSRF blocks, and return IP-pinning target info.
 
-    Returns 'ok', 'blocked_private_ip', or 'unreachable'.
+    Returns (status, pinned_ip, ascii_host, target_port, host_header, pinned_url).
     """
     scheme, host, port = _extract_host_port_scheme(url)
     if scheme not in ALLOWED_SCHEMES or not host:
-        return "blocked_private_ip"
+        return "blocked_private_ip", None, None, None, None, None
 
     if host == "localhost" or host.endswith(".localhost"):
-        return "blocked_private_ip"
+        return "blocked_private_ip", None, None, None, None, None
+
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return "blocked_private_ip", None, None, None, None, None
+
+    default_port = 443 if scheme == "https" else 80
+    target_port = port or default_port
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    path_and_query = f"{path}{query}"
 
     try:
         literal_ip = ipaddress.ip_address(host)
-        return "blocked_private_ip" if _is_blocked_ip(literal_ip) else "ok"
+        if _is_blocked_ip(literal_ip):
+            return "blocked_private_ip", None, None, None, None, None
+        ip_str = str(literal_ip)
+        host_fmt = f"[{ip_str}]" if ":" in ip_str else ip_str
+        host_header = f"{host_fmt}:{port}" if (port and port != default_port) else host_fmt
+        pinned_url = f"{scheme}://{host_fmt}:{target_port}{path_and_query}"
+        return "ok", ip_str, None, target_port, host_header, pinned_url
     except ValueError:
         pass
 
     try:
         ascii_host = host.encode("idna").decode("ascii")
     except UnicodeError:
-        return "unreachable"
+        return "unreachable", None, None, None, None, None
 
-    target_port = port or (443 if scheme == "https" else 80)
     try:
         addr_infos = socket.getaddrinfo(ascii_host, target_port, type=socket.SOCK_STREAM)
     except (socket.gaierror, OSError, UnicodeError):
-        return "unreachable"
+        return "unreachable", None, None, None, None, None
 
     if not addr_infos:
-        return "unreachable"
+        return "unreachable", None, None, None, None, None
 
+    validated_ips: list[str] = []
     for info in addr_infos:
         sockaddr = info[4]
         if not sockaddr:
@@ -292,9 +325,65 @@ def _check_ssrf_target(url: str) -> str:
         except ValueError:
             continue
         if _is_blocked_ip(ip_obj):
-            return "blocked_private_ip"
+            return "blocked_private_ip", None, None, None, None, None
+        validated_ips.append(str(ip_obj))
 
-    return "ok"
+    if not validated_ips:
+        return "unreachable", None, None, None, None, None
+
+    pinned_ip = validated_ips[0]
+    ip_host_fmt = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    host_header = f"{ascii_host}:{port}" if (port and port != default_port) else ascii_host
+    pinned_url = f"{scheme}://{ip_host_fmt}:{target_port}{path_and_query}"
+    return "ok", pinned_ip, ascii_host, target_port, host_header, pinned_url
+
+
+def _check_ssrf_target(url: str) -> str:
+    """Validate URL scheme and resolved IPs before any HTTP hop.
+
+    Returns 'ok', 'blocked_private_ip', or 'unreachable'.
+    """
+    status, *_ = _resolve_and_pin_target(url)
+    return status
+
+
+def _extract_html_redirect(html_text: str) -> tuple[str | None, str | None]:
+    """Extract a meta-refresh or JavaScript redirect target from <= 32 KB HTML text."""
+    if not html_text:
+        return None, None
+
+    for pattern in (_META_REFRESH_RE, _META_REFRESH_ALT_RE):
+        match = pattern.search(html_text)
+        if match:
+            url_match = _META_URL_PARAM_RE.search(match.group(1))
+            if url_match:
+                target = url_match.group(1).strip()
+                if target:
+                    return target, "meta_refresh"
+
+    for js_pattern in _JS_REDIRECT_PATTERNS:
+        match = js_pattern.search(html_text)
+        if match:
+            target = match.group(1).strip()
+            if target and not target.startswith(("#", "javascript:")):
+                return target, "js_redirect"
+
+    return None, None
+
+
+def _build_pinned_request_kwargs(
+    scheme: str,
+    host_header: str,
+    ascii_host: str | None,
+    timeout: float,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "headers": {"Host": host_header},
+        "timeout": timeout,
+    }
+    if scheme == "https" and ascii_host:
+        kwargs["extensions"] = {"sni_hostname": ascii_host}
+    return kwargs
 
 
 def _is_shortener_host(host: str) -> bool:
@@ -610,7 +699,7 @@ def _trace_redirect_hops(
     start_url: str,
     deadline: float,
 ) -> tuple[str, list[dict[str, Any]], int, bool, str, bool]:
-    """Trace up to MAX_REDIRECT_HOPS using HEAD requests with SSRF guard.
+    """Trace up to MAX_REDIRECT_HOPS using IP-pinned HEAD + bounded 32 KB HTML GET fallback.
 
     Returns (final_url, hop_chain, redirect_count, is_shortener, trace_status, hop0_connect_error).
     """
@@ -631,15 +720,19 @@ def _trace_redirect_hops(
                     trace_status = "timeout"
                     break
 
-                ssrf_status = _check_ssrf_target(current_url)
-                if ssrf_status != "ok":
-                    trace_status = ssrf_status
+                ssrf_status, _, ascii_host, _, host_header, pinned_url = _resolve_and_pin_target(
+                    current_url
+                )
+                if ssrf_status != "ok" or not pinned_url or not host_header:
+                    trace_status = ssrf_status if ssrf_status != "ok" else "blocked_private_ip"
                     final_url = current_url
                     break
 
+                scheme, _, _ = _extract_host_port_scheme(current_url)
                 hop_timeout = min(PER_HOP_TIMEOUT_SECONDS, remaining)
+                req_kwargs = _build_pinned_request_kwargs(scheme, host_header, ascii_host, hop_timeout)
                 try:
-                    response = client.head(current_url, timeout=hop_timeout)
+                    response = client.head(pinned_url, **req_kwargs)
                 except httpx.TimeoutException:
                     trace_status = "timeout"
                     final_url = current_url
@@ -651,11 +744,13 @@ def _trace_redirect_hops(
                     final_url = current_url
                     break
 
-                hop_chain.append({"url": current_url, "status_code": int(response.status_code)})
+                status_code = int(response.status_code)
                 final_url = current_url
-
                 location = response.headers.get("location")
-                if response.status_code in REDIRECT_STATUS_CODES and location and location.strip():
+                if status_code in REDIRECT_STATUS_CODES and location and location.strip():
+                    hop_chain.append(
+                        {"url": current_url, "status_code": status_code, "redirect_type": "http_3xx"}
+                    )
                     next_url = urljoin(current_url, location.strip())
                     _, next_host, _ = _extract_host_port_scheme(next_url)
                     if next_host and _is_shortener_host(next_host):
@@ -663,7 +758,61 @@ def _trace_redirect_hops(
                     redirect_count += 1
                     current_url = next_url
                     final_url = next_url
+                    continue
+
+                content_type = (response.headers.get("content-type") or "").lower()
+                needs_html_sniff = (
+                    status_code in HTML_FALLBACK_STATUS_CODES
+                    or (status_code == 200 and "text/html" in content_type)
+                )
+                redirect_target: str | None = None
+                redirect_type: str | None = None
+
+                if needs_html_sniff:
+                    rem_get = deadline - time.monotonic()
+                    if rem_get > 0:
+                        get_kwargs = _build_pinned_request_kwargs(
+                            scheme, host_header, ascii_host, min(PER_HOP_TIMEOUT_SECONDS, rem_get)
+                        )
+                        try:
+                            with client.stream("GET", pinned_url, **get_kwargs) as get_resp:
+                                get_status = int(get_resp.status_code)
+                                status_code = get_status
+                                get_loc = get_resp.headers.get("location")
+                                if get_status in REDIRECT_STATUS_CODES and get_loc and get_loc.strip():
+                                    redirect_target = get_loc.strip()
+                                    redirect_type = "http_3xx"
+                                else:
+                                    get_ctype = (get_resp.headers.get("content-type") or "").lower()
+                                    if 200 <= get_status < 400 and ("text/html" in get_ctype or not get_ctype):
+                                        collected = bytearray()
+                                        for chunk in get_resp.iter_bytes(chunk_size=4096):
+                                            if not chunk:
+                                                continue
+                                            need = MAX_HTML_SNIFF_BYTES - len(collected)
+                                            collected.extend(chunk[:need])
+                                            if len(collected) >= MAX_HTML_SNIFF_BYTES:
+                                                break
+                                        html_text = collected.decode("utf-8", errors="ignore")
+                                        redirect_target, redirect_type = _extract_html_redirect(html_text)
+                        except (httpx.TimeoutException, httpx.RequestError):
+                            pass
+
+                if redirect_target and redirect_type:
+                    hop_chain.append(
+                        {"url": current_url, "status_code": status_code, "redirect_type": redirect_type}
+                    )
+                    next_url = urljoin(current_url, redirect_target)
+                    _, next_host, _ = _extract_host_port_scheme(next_url)
+                    if next_host and _is_shortener_host(next_host):
+                        is_shortener = True
+                    redirect_count += 1
+                    current_url = next_url
+                    final_url = next_url
                 else:
+                    hop_chain.append(
+                        {"url": current_url, "status_code": status_code, "redirect_type": None}
+                    )
                     trace_status = "ok"
                     break
             else:
@@ -885,7 +1034,14 @@ def to_url_intel_response(intel: UrlIntelResult) -> UrlIntelResponse:
         original_url=intel.original_url,
         final_url=intel.final_url,
         redirect_count=intel.redirect_count,
-        hop_chain=[UrlHopResponse(url=h["url"], status_code=int(h["status_code"])) for h in intel.hop_chain],
+        hop_chain=[
+            UrlHopResponse(
+                url=h["url"],
+                status_code=int(h["status_code"]),
+                redirect_type=h.get("redirect_type"),
+            )
+            for h in intel.hop_chain
+        ],
         is_shortener=intel.is_shortener,
         trace_status=intel.trace_status,
         has_punycode=intel.has_punycode,

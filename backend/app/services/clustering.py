@@ -282,6 +282,7 @@ def _extract_signature(report: Any) -> _ReportSignature:
     content = str(getattr(report, "content", "") or "")
     channel = getattr(report, "channel", None)
     channel_val = channel.value if isinstance(channel, ReportChannel) else str(channel or "")
+    risk_features = getattr(report, "risk_features", None) or []
 
     domain = _extract_domain_signature(report)
     if domain:
@@ -289,6 +290,26 @@ def _extract_signature(report: Any) -> _ReportSignature:
             kind="domain",
             key=f"domain:{domain}",
             indicator=domain,
+        )
+
+    # Prefer non-reversible SHA-256 PII hash features so raw UPI/phone PII never enters Neon or feeds.
+    hashed_contact: str | None = None
+    for feat in risk_features:
+        fname = str(getattr(feat, "feature_name", "") or "")
+        fval = str(getattr(feat, "feature_value", "") or "").strip()
+        if fname == "pii_upi_hash" and fval:
+            return _ReportSignature(
+                kind="upi",
+                key=fval,
+                indicator="Redacted UPI Handle",
+            )
+        if fname == "pii_contact_hash" and fval and hashed_contact is None:
+            hashed_contact = fval
+    if hashed_contact is not None:
+        return _ReportSignature(
+            kind="contact",
+            key=hashed_contact,
+            indicator="Redacted Contact",
         )
 
     vpa = _extract_upi_vpa(content)
@@ -421,7 +442,12 @@ def attach_wave_clusters(
         indicator: str,
         member_ids: list[int],
     ) -> WaveClusterInfo:
-        count = len(member_ids)
+        # Anti-wave poisoning: deduplicate counts by unique reporter account (user_id).
+        unique_reporters: set[str] = set()
+        for rid in member_ids:
+            uid = getattr(dedup_corpus[rid], "user_id", None)
+            unique_reporters.add(f"user:{uid}" if uid is not None else f"report:{rid}")
+        count = len(unique_reporters)
         is_wave = count >= 2
         timestamps = [
             ts for rid in member_ids if (ts := _report_timestamp(dedup_corpus[rid])) is not None
@@ -453,7 +479,15 @@ def attach_wave_clusters(
         canonical = min(comp_norms)
         short_hash = hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:8]
         member_ids = [rid for norm in comp_norms for rid in by_norm_text[norm]]
-        indicator = "Similar Scam Template" if len(member_ids) >= 2 else "Unique Text Pattern"
+        unique_reporters = {
+            (
+                f"user:{getattr(dedup_corpus[rid], 'user_id', None)}"
+                if getattr(dedup_corpus[rid], "user_id", None) is not None
+                else f"report:{rid}"
+            )
+            for rid in member_ids
+        }
+        indicator = "Similar Scam Template" if len(unique_reporters) >= 2 else "Unique Text Pattern"
         info = _build_cluster_info(
             cluster_key=f"wave:text-{short_hash}",
             cluster_type="text_similarity",
@@ -515,6 +549,7 @@ class _CorpusFeature:
 @dataclass(slots=True)
 class _CorpusReport:
     id: int
+    user_id: int | None
     channel: Any
     content: str
     created_at: datetime | None
@@ -528,7 +563,7 @@ def load_wave_corpus(
     confirmed_only: bool,
     limit: int = 500,
 ) -> list[_CorpusReport]:
-    """Fetch minimal report columns and URL-intel features in one SQL query for wave clustering."""
+    """Fetch minimal report columns and wave features in one SQL query for wave clustering."""
     status_filter = (
         Report.status == ReportStatus.CONFIRMED
         if confirmed_only
@@ -537,6 +572,7 @@ def load_wave_corpus(
     wave_base = (
         select(
             Report.id.label("id"),
+            Report.user_id.label("user_id"),
             Report.channel.label("channel"),
             Report.content.label("content"),
             Report.created_at.label("created_at"),
@@ -550,6 +586,7 @@ def load_wave_corpus(
     stmt = (
         select(
             wave_base.c.id,
+            wave_base.c.user_id,
             wave_base.c.channel,
             wave_base.c.content,
             wave_base.c.created_at,
@@ -562,7 +599,9 @@ def load_wave_corpus(
         .outerjoin(
             RiskFeature,
             (RiskFeature.report_id == wave_base.c.id)
-            & RiskFeature.feature_name.in_(("url_redirect_chain", "url_ssrf_blocked")),
+            & RiskFeature.feature_name.in_(
+                ("url_redirect_chain", "url_ssrf_blocked", "pii_upi_hash", "pii_contact_hash")
+            ),
         )
         .order_by(wave_base.c.created_at.desc(), wave_base.c.id.desc())
     )
@@ -573,6 +612,7 @@ def load_wave_corpus(
         if entry is None:
             entry = _CorpusReport(
                 id=row.id,
+                user_id=row.user_id,
                 channel=row.channel,
                 content=row.content,
                 created_at=row.created_at,

@@ -21,7 +21,10 @@ load_dotenv(dotenv_path=ENV_PATH)
 _DEV_FALLBACK_SECRET = "zerorisk-dev-test-fallback-jwt-secret-key-2026"
 JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY") or _DEV_FALLBACK_SECRET
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
+try:
+    ACCESS_TOKEN_EXPIRE_MINUTES = max(5, min(60 * 24, int(os.getenv("JWT_EXPIRE_MINUTES", "720"))))
+except ValueError:
+    ACCESS_TOKEN_EXPIRE_MINUTES = 720
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 

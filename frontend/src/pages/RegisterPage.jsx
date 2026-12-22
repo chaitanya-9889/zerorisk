@@ -6,8 +6,6 @@ import InteractiveDotGrid from '../components/InteractiveDotGrid'
 import ZeroRiskLogo from '../components/ZeroRiskLogo'
 import { useAuth } from '../context/AuthContext'
 
-const ROLES = ['User', 'Analyst', 'Admin']
-
 export default function RegisterPage() {
   const { isAuthenticated, register } = useAuth()
   const navigate = useNavigate()
@@ -15,7 +13,6 @@ export default function RegisterPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [role, setRole] = useState('User')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -48,7 +45,7 @@ export default function RegisterPage() {
 
     setSubmitting(true)
     try {
-      await register({ email: trimmedEmail, password, role })
+      await register({ email: trimmedEmail, password })
       navigate('/scan', { replace: true })
     } catch (err) {
       setError(extractApiError(err, 'Could not create account. Please try again.'))
@@ -142,27 +139,6 @@ export default function RegisterPage() {
               placeholder="Repeat password"
               className="w-full rounded-lg border border-slate-700/70 bg-[#0B0E14]/65 px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 transition-colors focus:border-cyan-400 focus:outline-none"
             />
-          </div>
-
-          <div>
-            <label
-              htmlFor="register-role"
-              className="mb-1.5 block text-xs font-medium text-zinc-300"
-            >
-              Account Role
-            </label>
-            <select
-              id="register-role"
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="w-full rounded-lg border border-slate-700/70 bg-[#0B0E14]/65 px-3.5 py-2.5 text-sm text-zinc-100 transition-colors focus:border-cyan-400 focus:outline-none"
-            >
-              {ROLES.map((item) => (
-                <option key={item} value={item} className="bg-[#12161F] text-zinc-100">
-                  {item}
-                </option>
-              ))}
-            </select>
           </div>
 
           <button

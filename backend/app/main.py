@@ -29,14 +29,29 @@ DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
 
 
 def _get_allowed_cors_origins() -> list[str]:
-    """Merge local Vite defaults with comma-separated CORS_ORIGINS URLs."""
+    """Merge local Vite defaults with CORS_ORIGINS URLs and exact ALLOWED_EXTENSION_IDS."""
     origins: list[str] = list(DEFAULT_CORS_ORIGINS)
     raw_origins = os.getenv("CORS_ORIGINS", "")
     for entry in raw_origins.split(","):
         cleaned = entry.strip().rstrip("/")
         if cleaned and cleaned not in origins:
             origins.append(cleaned)
+
+    raw_ext_ids = os.getenv("ALLOWED_EXTENSION_IDS", "")
+    for ext_id in raw_ext_ids.split(","):
+        cleaned_id = ext_id.strip().lower()
+        if cleaned_id and cleaned_id.isalnum():
+            ext_origin = f"chrome-extension://{cleaned_id}"
+            if ext_origin not in origins:
+                origins.append(ext_origin)
     return origins
+
+
+class _DynamicCORSMiddleware(CORSMiddleware):
+    """Evaluate exact origin allowlist dynamically so ALLOWED_EXTENSION_IDS updates apply cleanly."""
+
+    def is_allowed_origin(self, origin: str) -> bool:
+        return origin in _get_allowed_cors_origins()
 
 
 @asynccontextmanager
@@ -55,9 +70,8 @@ app = FastAPI(
 )
 
 app.add_middleware(
-    CORSMiddleware,
+    _DynamicCORSMiddleware,
     allow_origins=_get_allowed_cors_origins(),
-    allow_origin_regex=r"^chrome-extension://.*$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

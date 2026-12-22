@@ -8,6 +8,7 @@ import json
 import socket
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -66,6 +67,15 @@ def _cleanup(user_ids: list[int], report_ids: list[int]) -> None:
         db.commit()
 
 
+def _logical_url(url: str, kwargs: dict[str, Any]) -> str:
+    parsed = urlsplit(str(url))
+    headers = kwargs.get("headers") or {}
+    host = headers.get("Host") or headers.get("host") or parsed.netloc
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme}://{host}{path}{query}"
+
+
 def test_submit_image_valid_png_with_url_intel_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     """Valid PNG upload invokes Gemini multimodal + URL intel, saves summary only, and cleans up."""
     suffix = uuid.uuid4().hex[:10]
@@ -83,9 +93,9 @@ def test_submit_image_valid_png_with_url_intel_and_cleanup(monkeypatch: pytest.M
     real_head = httpx.Client.head
 
     def fake_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        target = _logical_url(url, kwargs)
         if target == short_url:
             return httpx.Response(status_code=301, headers={"Location": final_url})
         return httpx.Response(status_code=200)
@@ -137,7 +147,10 @@ def test_submit_image_valid_png_with_url_intel_and_cleanup(monkeypatch: pytest.M
         parts = sent_json["contents"][0]["parts"]
         assert "inline_data" in parts[0]
         assert parts[0]["inline_data"]["mime_type"] == "image/png"
-        assert parts[0]["inline_data"]["data"] == expected_b64
+        sent_bytes = base64.b64decode(parts[0]["inline_data"]["data"])
+        with Image.open(io.BytesIO(sent_bytes)) as clean_img:
+            assert clean_img.size == (1, 1)
+            assert "exif" not in clean_img.info
         assert "text" in parts[1]
         assert "WhatsApp" in parts[1]["text"]
         assert sent_json["generationConfig"]["responseMimeType"] == "application/json"
@@ -401,8 +414,10 @@ def test_submit_image_benign_upi_qr_low_risk_and_refund_trap_high_risk(
             assert benign_body["channel"] == "image"
             assert benign_body["risk_score"] <= 25
             assert benign_body["url_intel"] is None
-            assert "merchant@okaxis" in benign_body["content"]
+            assert "[UPI_ID]" in benign_body["content"]
+            assert "merchant@okaxis" not in benign_body["content"]
             assert "Local Shop" in benign_body["content"]
+            assert any(f["feature_name"] == "pii_upi_hash" for f in benign_body["risk_features"])
 
             trap_res = client.post(
                 "/reports/submit-image",

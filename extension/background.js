@@ -10,25 +10,37 @@ const WEBMAIL_HOSTS = new Set([
 const CONTEXT_SCAN_LINK_ID = 'zerorisk-scan-link'
 const CONTEXT_SCAN_SELECTION_ID = 'zerorisk-scan-selection'
 
+function enforceTrustedStorageAccess() {
+  try {
+    chrome.storage.session?.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
+  } catch {
+    // Ignore on browsers that do not implement setAccessLevel.
+  }
+  try {
+    chrome.storage.local?.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
+  } catch {
+    // Ignore on browsers that do not implement setAccessLevel.
+  }
+}
+
+enforceTrustedStorageAccess()
+
 function normalizeBaseUrl(value, fallback) {
   const cleaned = String(value || '').trim().replace(/\/+$/, '')
   return cleaned || fallback
 }
 
 async function getStoredState() {
-  const data = await chrome.storage.local.get([
-    'apiBaseUrl',
-    'portalBaseUrl',
-    'authToken',
-    'user',
-    'lastScan',
+  const [localData, sessionData] = await Promise.all([
+    chrome.storage.local.get(['apiBaseUrl', 'portalBaseUrl', 'lastScan']),
+    chrome.storage.session.get(['authToken', 'user']),
   ])
   return {
-    apiBaseUrl: normalizeBaseUrl(data.apiBaseUrl, DEFAULT_API_BASE_URL),
-    portalBaseUrl: normalizeBaseUrl(data.portalBaseUrl, DEFAULT_PORTAL_BASE_URL),
-    authToken: data.authToken || null,
-    user: data.user || null,
-    lastScan: data.lastScan || null,
+    apiBaseUrl: normalizeBaseUrl(localData.apiBaseUrl, DEFAULT_API_BASE_URL),
+    portalBaseUrl: normalizeBaseUrl(localData.portalBaseUrl, DEFAULT_PORTAL_BASE_URL),
+    authToken: sessionData.authToken || null,
+    user: sessionData.user || null,
+    lastScan: localData.lastScan || null,
   }
 }
 
@@ -81,7 +93,10 @@ async function performApiRequest(path, options = {}, tokenOverride = null) {
   }
 
   if (response.status === 401 && !path.includes('/auth/')) {
-    await chrome.storage.local.remove(['authToken', 'user'])
+    await Promise.all([
+      chrome.storage.session.remove(['authToken', 'user']),
+      chrome.storage.local.remove(['authToken', 'user']),
+    ])
     updateBadge(null)
     return {
       ok: false,
@@ -212,6 +227,8 @@ async function sendOverlayMessage(tabId, message) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
+  enforceTrustedStorageAccess()
+  chrome.storage.local.remove(['authToken', 'user'])
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: CONTEXT_SCAN_LINK_ID,
@@ -317,16 +334,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         sendResponse(res)
         return
       }
-      await chrome.storage.local.set({
+      await chrome.storage.session.set({
         authToken: res.data.access_token,
         user: res.data.user,
       })
+      await chrome.storage.local.remove(['authToken', 'user'])
       sendResponse({ ok: true, state: await getStoredState() })
       return
     }
 
     if (type === 'AUTH_LOGOUT') {
-      await chrome.storage.local.remove(['authToken', 'user', 'lastScan'])
+      await Promise.all([
+        chrome.storage.session.remove(['authToken', 'user']),
+        chrome.storage.local.remove(['authToken', 'user', 'lastScan']),
+      ])
       updateBadge(null)
       sendResponse({ ok: true, state: await getStoredState() })
       return

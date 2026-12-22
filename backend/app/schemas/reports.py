@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -26,10 +26,11 @@ class WaveClusterResponse(BaseModel):
 
 
 class UrlHopResponse(BaseModel):
-    """Single HTTP redirect hop recorded during safe HEAD-only unwrapping."""
+    """Single HTTP redirect hop recorded during safe redirect unwrapping."""
 
     url: str
     status_code: int
+    redirect_type: str | None = None
 
 
 class UrlIntelResponse(BaseModel):
@@ -130,6 +131,8 @@ class ReportDetailResponse(ReportSummaryResponse):
     whois: WhoisResponse | None = None
     url_intel: UrlIntelResponse | None = None
     review_logs: list[ReviewLogResponse] = []
+    verification_status: Literal["complete", "partial", "degraded"] = "complete"
+    failed_checks: list[str] = Field(default_factory=list)
 
 
 class QuickScanResponse(BaseModel):
@@ -142,6 +145,8 @@ class QuickScanResponse(BaseModel):
     risk_features: list[RiskFeatureResponse] = []
     whois: WhoisResponse | None = None
     url_intel: UrlIntelResponse | None = None
+    verification_status: Literal["complete", "partial", "degraded"] = "complete"
+    failed_checks: list[str] = Field(default_factory=list)
 
 
 class ReportListResponse(BaseModel):

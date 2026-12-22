@@ -7,17 +7,29 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..core.rate_limit import limit_auth_login_by_ip, limit_auth_register_by_ip
 from ..core.security import create_access_token, get_current_user, hash_password, verify_password
 from ..database import get_db
-from ..models import User
+from ..models import User, UserRole
 from ..schemas.auth import TokenResponse, UserLoginRequest, UserRegisterRequest, UserResponse
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
-@router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_auth_register_by_ip)],
+)
 def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)) -> User:
-    """Register a new User, Analyst, or Admin account (409 on duplicate email)."""
+    """Register a standard User account (self-assigning Analyst/Admin returns 403)."""
+    if payload.role != UserRole.USER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-registration is restricted to standard User accounts.",
+        )
+
     existing = db.scalar(select(User).where(User.email == payload.email))
     if existing is not None:
         raise HTTPException(
@@ -28,7 +40,7 @@ def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)) -
     user = User(
         email=payload.email,
         password_hash=hash_password(payload.password),
-        role=payload.role,
+        role=UserRole.USER,
     )
     db.add(user)
     try:
@@ -43,7 +55,11 @@ def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)) -
     return user
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(limit_auth_login_by_ip)],
+)
 def login_user(payload: UserLoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
     """Authenticate credentials and issue a signed HS256 JWT access token."""
     user = db.scalar(select(User).where(User.email == payload.email))

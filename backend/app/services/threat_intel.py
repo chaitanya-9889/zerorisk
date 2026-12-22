@@ -64,19 +64,42 @@ SHARED_HOST_EXCLUSIONS: frozenset[str] = frozenset(
 
 
 class _FeedEntry:
-    __slots__ = ("urls", "domains", "expires_at")
+    __slots__ = ("urls", "domains", "expires_at", "last_failed")
 
     def __init__(self) -> None:
         self.urls: set[str] = set()
         self.domains: set[str] = set()
         self.expires_at: float = 0.0
+        self.last_failed: bool = False
 
 
 _FEED_LOCK = threading.Lock()
 _FEED_CACHE: dict[str, _FeedEntry] = {name: _FeedEntry() for name in THREAT_FEEDS}
 
 _CT_LOCK = threading.Lock()
-_CT_CACHE: OrderedDict[str, tuple[float, dict[str, Any] | None]] = OrderedDict()
+_CT_CACHE: OrderedDict[str, tuple[float, dict[str, Any] | None, bool]] = OrderedDict()
+
+_THREAD_STATE = threading.local()
+
+
+def reset_threat_intel_failures() -> None:
+    """Clear per-thread Layer 3 failure markers before evaluating a new scan."""
+    _THREAD_STATE.feed_failed = False
+    _THREAD_STATE.ct_failed = False
+
+
+def consume_last_feed_failed() -> bool:
+    """Return and clear whether the latest check_threat_feeds call suffered a fetch failure."""
+    val = bool(getattr(_THREAD_STATE, "feed_failed", False))
+    _THREAD_STATE.feed_failed = False
+    return val
+
+
+def consume_last_ct_failed() -> bool:
+    """Return and clear whether the latest lookup_ct_certificate_age call failed or timed out."""
+    val = bool(getattr(_THREAD_STATE, "ct_failed", False))
+    _THREAD_STATE.ct_failed = False
+    return val
 
 
 def clear_threat_intel_caches() -> None:
@@ -86,8 +109,10 @@ def clear_threat_intel_caches() -> None:
             entry.urls.clear()
             entry.domains.clear()
             entry.expires_at = 0.0
+            entry.last_failed = False
     with _CT_LOCK:
         _CT_CACHE.clear()
+    reset_threat_intel_failures()
 
 
 def _normalize_feed_url(raw_url: str) -> tuple[str | None, str | None]:
@@ -156,12 +181,12 @@ def _fetch_single_feed(feed_name: str, feed_url: str) -> tuple[set[str], set[str
         return None
 
 
-def _ensure_feed_loaded(feed_name: str, feed_url: str) -> tuple[set[str], set[str]]:
+def _ensure_feed_loaded(feed_name: str, feed_url: str) -> tuple[set[str], set[str], bool]:
     now = time.monotonic()
     with _FEED_LOCK:
         entry = _FEED_CACHE[feed_name]
         if now < entry.expires_at:
-            return set(entry.urls), set(entry.domains)
+            return set(entry.urls), set(entry.domains), entry.last_failed
 
     fetched = _fetch_single_feed(feed_name, feed_url)
     with _FEED_LOCK:
@@ -171,27 +196,35 @@ def _ensure_feed_loaded(feed_name: str, feed_url: str) -> tuple[set[str], set[st
             entry.urls = urls
             entry.domains = domains
             entry.expires_at = time.monotonic() + FEED_CACHE_TTL_SECONDS
+            entry.last_failed = False
         else:
             # Retain any stale cached entries and back off briefly so outage never stalls scans.
             entry.expires_at = time.monotonic() + FEED_FAILURE_BACKOFF_SECONDS
-        return set(entry.urls), set(entry.domains)
+            entry.last_failed = True
+        return set(entry.urls), set(entry.domains), entry.last_failed
 
 
 def check_threat_feeds(url: str) -> dict[str, Any]:
     """Check a URL against cached OpenPhish and PhishUnt feeds without crashing on errors."""
+    _THREAD_STATE.feed_failed = False
     norm_url, norm_host = _normalize_feed_url(url)
     if not norm_url and not norm_host:
         return {"matched": False, "sources": [], "match_type": None}
 
     exact_sources: list[str] = []
     domain_sources: list[str] = []
+    any_failed = False
 
     for feed_name, feed_url in THREAT_FEEDS.items():
-        urls, domains = _ensure_feed_loaded(feed_name, feed_url)
+        urls, domains, failed = _ensure_feed_loaded(feed_name, feed_url)
+        if failed:
+            any_failed = True
         if norm_url and norm_url in urls:
             exact_sources.append(feed_name)
         elif norm_host and norm_host in domains:
             domain_sources.append(feed_name)
+
+    _THREAD_STATE.feed_failed = any_failed
 
     if exact_sources:
         return {
@@ -227,6 +260,7 @@ def _parse_ct_timestamp(raw_ts: Any) -> datetime | None:
 
 def lookup_ct_certificate_age(domain: str) -> dict[str, Any] | None:
     """Query crt.sh Certificate Transparency JSON for earliest cert age (24h cache, 2.5s timeout)."""
+    _THREAD_STATE.ct_failed = False
     _, norm_host = _normalize_feed_url(domain)
     if not norm_host:
         return None
@@ -241,14 +275,16 @@ def lookup_ct_certificate_age(domain: str) -> dict[str, Any] | None:
     with _CT_LOCK:
         cached = _CT_CACHE.get(norm_host)
         if cached is not None:
-            expires_at, cached_val = cached
+            expires_at, cached_val, cached_failed = cached
             if now < expires_at:
                 _CT_CACHE.move_to_end(norm_host)
+                _THREAD_STATE.ct_failed = cached_failed
                 return dict(cached_val) if cached_val is not None else None
             _CT_CACHE.pop(norm_host, None)
 
     result: dict[str, Any] | None = None
     ttl = CT_CACHE_TTL_SECONDS
+    failed = False
 
     try:
         endpoint = CT_LOG_URL_TEMPLATE.format(domain=quote(norm_host, safe=""))
@@ -256,6 +292,7 @@ def lookup_ct_certificate_age(domain: str) -> dict[str, Any] | None:
             response = client.get(endpoint)
         if response.status_code != 200:
             ttl = CT_FAILURE_BACKOFF_SECONDS
+            failed = True
         else:
             payload = response.json()
             if isinstance(payload, list) and payload:
@@ -284,9 +321,15 @@ def lookup_ct_certificate_age(domain: str) -> dict[str, Any] | None:
     except (httpx.HTTPError, json.JSONDecodeError, ValueError, TypeError, OSError):
         ttl = CT_FAILURE_BACKOFF_SECONDS
         result = None
+        failed = True
 
+    _THREAD_STATE.ct_failed = failed
     with _CT_LOCK:
-        _CT_CACHE[norm_host] = (time.monotonic() + ttl, dict(result) if result is not None else None)
+        _CT_CACHE[norm_host] = (
+            time.monotonic() + ttl,
+            dict(result) if result is not None else None,
+            failed,
+        )
         _CT_CACHE.move_to_end(norm_host)
         while len(_CT_CACHE) > CT_CACHE_MAX_ENTRIES:
             _CT_CACHE.popitem(last=False)

@@ -200,6 +200,10 @@ export default function ScanPage() {
   const [selectedFile, setSelectedFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState('')
   const [contextNote, setContextNote] = useState('')
+  const [redactMode, setRedactMode] = useState(false)
+  const [redactionRects, setRedactionRects] = useState([])
+  const [draftRect, setDraftRect] = useState(null)
+  const [loadedImageEl, setLoadedImageEl] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
   const [pastedUrlHint, setPastedUrlHint] = useState('')
 
@@ -214,6 +218,8 @@ export default function ScanPage() {
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   const fileInputRef = useRef(null)
+  const redactCanvasRef = useRef(null)
+  const dragStartRef = useRef(null)
   const activeChannel = CHANNELS.find((item) => item.id === channel) || CHANNELS[0]
 
   useEffect(() => {
@@ -240,12 +246,58 @@ export default function ScanPage() {
   }, [])
 
   useEffect(() => {
-    return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl)
+    if (!previewUrl) {
+      return undefined
+    }
+    let cancelled = false
+    const img = new Image()
+    img.onload = () => {
+      if (!cancelled) {
+        setLoadedImageEl(img)
       }
     }
+    img.src = previewUrl
+    return () => {
+      cancelled = true
+      URL.revokeObjectURL(previewUrl)
+    }
   }, [previewUrl])
+
+  useEffect(() => {
+    const canvas = redactCanvasRef.current
+    if (!canvas || !loadedImageEl) return
+    const width = loadedImageEl.naturalWidth || 640
+    const height = loadedImageEl.naturalHeight || 480
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, width, height)
+    ctx.drawImage(loadedImageEl, 0, 0, width, height)
+    ctx.fillStyle = '#000000'
+    for (const r of redactionRects) {
+      ctx.fillRect(r.x * width, r.y * height, r.w * width, r.h * height)
+    }
+    if (draftRect) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.85)'
+      ctx.fillRect(
+        draftRect.x * width,
+        draftRect.y * height,
+        draftRect.w * width,
+        draftRect.h * height,
+      )
+      ctx.strokeStyle = '#22d3ee'
+      ctx.lineWidth = Math.max(2, Math.round(Math.max(width, height) / 300))
+      ctx.strokeRect(
+        draftRect.x * width,
+        draftRect.y * height,
+        draftRect.w * width,
+        draftRect.h * height,
+      )
+    }
+  }, [loadedImageEl, redactionRects, draftRect, redactMode])
 
   useEffect(() => {
     if (!submitting) return undefined
@@ -268,6 +320,11 @@ export default function ScanPage() {
     }
     setSelectedFile(null)
     setPreviewUrl('')
+    setLoadedImageEl(null)
+    setRedactMode(false)
+    setRedactionRects([])
+    setDraftRect(null)
+    dragStartRef.current = null
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
     }
@@ -292,6 +349,91 @@ export default function ScanPage() {
     }
     setSelectedFile(file)
     setPreviewUrl(URL.createObjectURL(file))
+    setLoadedImageEl(null)
+    setRedactMode(false)
+    setRedactionRects([])
+    setDraftRect(null)
+    dragStartRef.current = null
+  }
+
+  const getNormalizedPointer = (e) => {
+    const canvas = redactCanvasRef.current
+    if (!canvas) return null
+    const bounds = canvas.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) return null
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height)),
+    }
+  }
+
+  const normalizeRect = (start, curr) => ({
+    x: Math.min(start.x, curr.x),
+    y: Math.min(start.y, curr.y),
+    w: Math.abs(curr.x - start.x),
+    h: Math.abs(curr.y - start.y),
+  })
+
+  const handleRedactPointerDown = (e) => {
+    if (!redactMode) return
+    const pt = getNormalizedPointer(e)
+    if (!pt) return
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+    dragStartRef.current = pt
+    setDraftRect({ x: pt.x, y: pt.y, w: 0, h: 0 })
+  }
+
+  const handleRedactPointerMove = (e) => {
+    if (!redactMode || !dragStartRef.current) return
+    const pt = getNormalizedPointer(e)
+    if (!pt) return
+    setDraftRect(normalizeRect(dragStartRef.current, pt))
+  }
+
+  const handleRedactPointerUp = (e) => {
+    if (!redactMode || !dragStartRef.current) return
+    const pt = getNormalizedPointer(e)
+    const start = dragStartRef.current
+    dragStartRef.current = null
+    setDraftRect(null)
+    if (!pt) return
+    const rect = normalizeRect(start, pt)
+    if (rect.w >= 0.01 && rect.h >= 0.01) {
+      setRedactionRects((prev) => [...prev, rect])
+    }
+  }
+
+  const exportRedactedImageBlob = async () => {
+    if (!loadedImageEl || redactionRects.length === 0) return selectedFile
+    const offscreen = document.createElement('canvas')
+    const width = loadedImageEl.naturalWidth || 640
+    const height = loadedImageEl.naturalHeight || 480
+    offscreen.width = width
+    offscreen.height = height
+    const ctx = offscreen.getContext('2d')
+    if (!ctx) return selectedFile
+    ctx.drawImage(loadedImageEl, 0, 0, width, height)
+    ctx.fillStyle = '#000000'
+    for (const r of redactionRects) {
+      ctx.fillRect(r.x * width, r.y * height, r.w * width, r.h * height)
+    }
+    const targetMime = ALLOWED_IMAGE_TYPES.includes((selectedFile?.type || '').toLowerCase())
+      ? selectedFile.type.toLowerCase()
+      : 'image/png'
+    return new Promise((resolve) => {
+      offscreen.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(selectedFile)
+            return
+          }
+          const filename = selectedFile?.name || 'redacted-upload.png'
+          resolve(new File([blob], filename, { type: targetMime }))
+        },
+        targetMime,
+        0.92,
+      )
+    })
   }
 
   const handleChannelChange = (nextChannel) => {
@@ -353,8 +495,10 @@ export default function ScanPage() {
       setPipelineStep(0)
       setSubmitting(true)
       try {
+        const uploadFile =
+          redactionRects.length > 0 ? await exportRedactedImageBlob() : selectedFile
         const formData = new FormData()
-        formData.append('file', selectedFile)
+        formData.append('file', uploadFile)
         if (contextNote.trim()) {
           formData.append('context_note', contextNote.trim())
         }
@@ -553,36 +697,84 @@ export default function ScanPage() {
                       </p>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-[#0B0E14]/70 p-3">
-                      <div className="flex min-w-0 items-center gap-3">
-                        {previewUrl ? (
-                          <img
-                            src={previewUrl}
-                            alt="Selected upload preview"
-                            className="h-12 w-12 shrink-0 rounded-lg border border-slate-700/70 object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-700/70 bg-[#12161F]">
-                            <FileImage className="h-5 w-5 text-cyan-400" />
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-700/70 bg-[#0B0E14]/70 p-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          {previewUrl ? (
+                            <img
+                              src={previewUrl}
+                              alt="Selected upload preview"
+                              className="h-12 w-12 shrink-0 rounded-lg border border-slate-700/70 object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-700/70 bg-[#12161F]">
+                              <FileImage className="h-5 w-5 text-cyan-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-medium text-zinc-100">
+                              {selectedFile.name}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[10px] tabular-nums text-zinc-400">
+                              {formatFileSize(selectedFile.size)} · {selectedFile.type}
+                            </p>
                           </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearSelectedFile}
+                          aria-label="Remove selected image"
+                          className="shrink-0 rounded-md border border-slate-700/80 bg-[#12161F]/80 p-1.5 text-zinc-400 transition-colors hover:border-red-500/60 hover:text-red-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setRedactMode((prev) => !prev)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            redactMode
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                              : 'border-slate-700/80 bg-[#0B0E14]/70 text-zinc-300 hover:border-cyan-400/60 hover:text-cyan-200'
+                          }`}
+                        >
+                          {redactMode ? 'Redact PII: On (drag blackout box)' : 'Redact PII'}
+                        </button>
+                        {redactionRects.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRedactionRects([])
+                              setDraftRect(null)
+                            }}
+                            className="rounded-lg border border-slate-700/80 bg-[#0B0E14]/70 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-amber-400/60 hover:text-amber-200"
+                          >
+                            Reset Redactions ({redactionRects.length})
+                          </button>
                         )}
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-medium text-zinc-100">
-                            {selectedFile.name}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[10px] tabular-nums text-zinc-400">
-                            {formatFileSize(selectedFile.size)} · {selectedFile.type}
+                      </div>
+
+                      {(redactMode || redactionRects.length > 0) && previewUrl && (
+                        <div className="overflow-hidden rounded-xl border border-slate-700/80 bg-[#0B0E14]/90 p-2">
+                          <canvas
+                            ref={redactCanvasRef}
+                            onPointerDown={handleRedactPointerDown}
+                            onPointerMove={handleRedactPointerMove}
+                            onPointerUp={handleRedactPointerUp}
+                            onPointerCancel={handleRedactPointerUp}
+                            className={`mx-auto block max-h-64 w-auto max-w-full touch-none rounded ${
+                              redactMode ? 'cursor-crosshair' : 'cursor-default'
+                            }`}
+                          />
+                          <p className="mt-1.5 text-center text-[10px] text-zinc-400">
+                            {redactMode
+                              ? 'Drag rectangles over phone numbers, balances, or account IDs before uploading.'
+                              : 'Blackout redactions will be baked into the image before leaving your browser.'}
                           </p>
                         </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={clearSelectedFile}
-                        aria-label="Remove selected image"
-                        className="shrink-0 rounded-md border border-slate-700/80 bg-[#12161F]/80 p-1.5 text-zinc-400 transition-colors hover:border-red-500/60 hover:text-red-300"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      )}
                     </div>
                   )}
 

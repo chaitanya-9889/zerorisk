@@ -66,6 +66,34 @@ def transition_report_status(
     return report
 
 
+def compute_verification_status(channel: ReportChannel, failed_checks: list[str]) -> str:
+    """Classify check completeness as complete, partial, or degraded without failing safe."""
+    unique_failed = list(dict.fromkeys(failed_checks))
+    if not unique_failed:
+        return "complete"
+    if len(unique_failed) >= 2:
+        return "degraded"
+    if channel in (ReportChannel.SMS, ReportChannel.EMAIL) and "gemini" in unique_failed:
+        return "degraded"
+    return "partial"
+
+
+def extract_verification_from_features(
+    channel: ReportChannel,
+    risk_features: list[object],
+) -> tuple[str, list[str]]:
+    """Reconstruct verification_status and failed_checks from persisted RiskFeature rows."""
+    failed: list[str] = []
+    for feat in risk_features:
+        if getattr(feat, "feature_name", "") == "incomplete_verification":
+            raw_val = str(getattr(feat, "feature_value", "") or "")
+            for part in raw_val.split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in failed:
+                    failed.append(cleaned)
+    return compute_verification_status(channel, failed), failed
+
+
 def build_report_detail_response(
     db: Session,
     report: Report,
@@ -95,8 +123,16 @@ def build_report_detail_response(
         )
         resolved_whois = get_cached_whois(db, whois_target)
 
+    verification_status, failed_checks = extract_verification_from_features(
+        report.channel, report.risk_features
+    )
     summary = ReportSummaryResponse.model_validate(report)
     summary_data = summary.model_dump()
+    if summary_data.get("risk_features"):
+        summary_data["risk_features"] = sorted(
+            summary_data["risk_features"],
+            key=lambda feat: 1 if feat["feature_name"] == "incomplete_verification" else 0,
+        )
     if wave_cluster is not None:
         summary_data["wave_cluster"] = wave_cluster
     return ReportDetailResponse(
@@ -104,4 +140,6 @@ def build_report_detail_response(
         whois=resolved_whois,
         url_intel=resolved_url_intel,
         review_logs=report.review_logs,
+        verification_status=verification_status,
+        failed_checks=failed_checks,
     )

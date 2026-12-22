@@ -6,6 +6,7 @@ import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -330,9 +331,12 @@ def test_schemeless_https_normalization_http_upgrade_and_explicit_http_phish(
     real_head = httpx.Client.head
 
     def fake_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        parsed = urlsplit(str(url))
+        headers = kwargs.get("headers") or {}
+        host = headers.get("Host") or headers.get("host") or parsed.netloc
+        target = f"{parsed.scheme}://{host}{parsed.path or '/'}"
         if target.startswith("https://http-only.example"):
             raise httpx.ConnectError("TLS not supported")
         if target == "http://http-only.example/portal":
@@ -496,7 +500,8 @@ def test_contradiction_escalation_trusts_layer2_and_handles_gemini_timeout(
             )
             user_ids.append(uid)
 
-            # 1. Contradiction (> 75 vs 4760d clean infra) escalates and trusts Layer 2 (<= 25)
+            # 1. Contradiction (> 75 vs 4760d clean infra): strict monotonic rule prevents Gemini alone
+            # from lowering 84 -> 11; deterministic WHOIS established discount (-35) applies cleanly -> 49.
             res_ok = client.post(
                 "/reports/quick-scan",
                 json={"channel": "url", "content": "https://vtop.vit.ac.in/vtop/login"},
@@ -504,8 +509,7 @@ def test_contradiction_escalation_trusts_layer2_and_handles_gemini_timeout(
             )
             assert res_ok.status_code == 200, res_ok.text
             assert "https://vtop.vit.ac.in/vtop/login" in escalated_urls
-            assert res_ok.json()["risk_score"] == 11.0
-            assert res_ok.json()["risk_level"] == "Low"
+            assert res_ok.json()["risk_score"] == 49.0
             assert any(
                 f["feature_name"] == "domain_age_established" for f in res_ok.json()["risk_features"]
             )

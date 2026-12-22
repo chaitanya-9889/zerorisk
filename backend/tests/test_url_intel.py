@@ -6,6 +6,7 @@ import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
@@ -22,8 +23,18 @@ def _fake_addrinfo(ip: str) -> list[tuple[Any, ...]]:
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
 
 
+def _logical_url(url: str, kwargs: dict[str, Any]) -> str:
+    """Reconstruct logical URL from IP-pinned request URL + Host header."""
+    parsed = urlsplit(str(url))
+    headers = kwargs.get("headers") or {}
+    host = headers.get("Host") or headers.get("host") or parsed.netloc
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme}://{host}{path}{query}"
+
+
 def test_multi_hop_redirect_chain_and_shortener(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shortener URL expands across multiple hops with HEAD requests and detects final lookalike."""
+    """Shortener URL expands across multiple hops with IP-pinned HEAD requests and detects lookalike."""
     monkeypatch.setattr(
         "app.services.url_intel.socket.getaddrinfo",
         lambda host, port, *args, **kwargs: _fake_addrinfo("93.184.216.34"),
@@ -32,9 +43,9 @@ def test_multi_hop_redirect_chain_and_shortener(monkeypatch: pytest.MonkeyPatch)
     real_head = httpx.Client.head
 
     def fake_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        target = _logical_url(url, kwargs)
         if target == "https://bit.ly/3fake":
             return httpx.Response(
                 status_code=301,
@@ -58,9 +69,9 @@ def test_multi_hop_redirect_chain_and_shortener(monkeypatch: pytest.MonkeyPatch)
     assert result.is_shortener is True
     assert result.trace_status == "ok"
     assert result.hop_chain == [
-        {"url": "https://bit.ly/3fake", "status_code": 301},
-        {"url": "https://track.mid-link.example/go", "status_code": 302},
-        {"url": "https://paypa1-secure-update.xyz/login", "status_code": 200},
+        {"url": "https://bit.ly/3fake", "status_code": 301, "redirect_type": "http_3xx"},
+        {"url": "https://track.mid-link.example/go", "status_code": 302, "redirect_type": "http_3xx"},
+        {"url": "https://paypa1-secure-update.xyz/login", "status_code": 200, "redirect_type": None},
     ]
     assert "paypal" in result.lookalike_brands
 
@@ -99,9 +110,9 @@ def test_ssrf_blocks_private_ips_schemes_and_redirects(monkeypatch: pytest.Monke
     real_head = httpx.Client.head
 
     def tracking_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        target = _logical_url(url, kwargs)
         head_calls.append(target)
         if target == "https://bit.ly/ssrf-hop":
             return httpx.Response(
@@ -251,9 +262,9 @@ def test_submit_url_persists_intel_and_reconstructs_on_get(monkeypatch: pytest.M
     real_head = httpx.Client.head
 
     def fake_head(self: httpx.Client, url: str, **kwargs: Any) -> httpx.Response:
-        target = str(url)
-        if "testserver" in target:
+        if "testserver" in str(url):
             return real_head(self, url, **kwargs)
+        target = _logical_url(url, kwargs)
         if target == short_url:
             return httpx.Response(status_code=301, headers={"Location": final_url})
         if target == final_url:

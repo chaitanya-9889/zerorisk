@@ -98,6 +98,11 @@ const LAYER3_FEATURE_META = {
     layer: 'L3 DOM',
     tone: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
   },
+  incomplete_verification: {
+    label: 'Incomplete Check',
+    layer: 'Status',
+    tone: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
+  },
 }
 
 const INTEL_SIGNAL_NAMES = new Set([
@@ -261,7 +266,23 @@ export default function RiskCard({ report, onClose, onDeepScanUrl = null }) {
 
   if (!report) return null
 
-  const band = getRiskBand(numericScore)
+  const verificationStatus = report.verification_status || 'complete'
+  const failedChecks = Array.isArray(report.failed_checks) ? report.failed_checks : []
+  const isIncomplete =
+    verificationStatus === 'partial' || verificationStatus === 'degraded'
+  const rawBand = getRiskBand(numericScore)
+  const band =
+    isIncomplete && numericScore < 40
+      ? {
+          label: 'INCOMPLETE CHECK',
+          summary:
+            "Couldn't fully verify this submission because one or more checks failed or timed out.",
+          textColor: 'text-amber-400',
+          stroke: '#f59e0b',
+          dot: 'bg-amber-400',
+          pillClass: 'border-amber-500/35 bg-amber-500/15 text-amber-300',
+        }
+      : rawBand
   const channelInfo = CHANNEL_META[report.channel] || CHANNEL_META.url
   const ChannelIcon = channelInfo.icon
 
@@ -465,6 +486,29 @@ export default function RiskCard({ report, onClose, onDeepScanUrl = null }) {
       </div>
 
       {/* Analyzed Payload / Image QR Summary */}
+      {isIncomplete && (
+        <div
+          data-testid="incomplete-check-banner"
+          className="mx-5 mb-4 flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <div>
+            <p className="font-semibold">
+              {numericScore < 40
+                ? "Incomplete Check — Couldn't fully verify"
+                : 'Partial verification note'}
+            </p>
+            <p className="mt-0.5 text-[11px] text-amber-200/90">
+              Unavailable check(s):{' '}
+              <span className="font-mono">
+                {failedChecks.length > 0 ? failedChecks.join(', ') : verificationStatus}
+              </span>
+              . Treat low scores cautiously until every layer completes.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="border-t border-slate-800/80 px-5 py-4">
         <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
           {report.channel === 'image' ? 'Image / QR Extracted Payload' : 'Analyzed Payload'}

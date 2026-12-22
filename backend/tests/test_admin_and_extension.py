@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, select
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Report, ReviewLog, RiskFeature, User, WhoisData
+from app.models import Report, ReviewLog, RiskFeature, User, UserRole, WhoisData
 
 
 def _register_and_login(
@@ -23,9 +23,15 @@ def _register_and_login(
     password: str,
     role: str = "User",
 ) -> tuple[int, dict[str, str]]:
-    reg = client.post("/auth/register", json={"email": email, "password": password, "role": role})
+    reg = client.post("/auth/register", json={"email": email, "password": password})
     assert reg.status_code == 201, reg.text
     uid = reg.json()["id"]
+    if role != "User":
+        with SessionLocal() as db:
+            user = db.get(User, uid)
+            assert user is not None
+            user.role = UserRole(role)
+            db.commit()
     login = client.post("/auth/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text
     return uid, {"Authorization": f"Bearer {login.json()['access_token']}"}
@@ -81,14 +87,15 @@ def test_admin_analytics_rbac_and_extended_metrics(monkeypatch: pytest.MonkeyPat
             assert client.get("/admin/analytics", headers=analyst_hdr).status_code == 403
 
             shared_vpa = f"wave{suffix}@ybl"
-            for idx in range(2):
+            # Two distinct user accounts trigger a verified multi-reporter wave (anti-wave poisoning).
+            for idx, hdr in enumerate((user_hdr, analyst_hdr)):
                 res = client.post(
                     "/reports/submit",
                     json={
                         "channel": "sms",
                         "content": f"URGENT #{idx} {suffix}: Pay KYC fee to {shared_vpa}",
                     },
-                    headers=user_hdr,
+                    headers=hdr,
                 )
                 assert res.status_code == 201, res.text
                 report_ids.append(res.json()["id"])
@@ -113,7 +120,12 @@ def test_admin_analytics_rbac_and_extended_metrics(monkeypatch: pytest.MonkeyPat
             assert {"vector_name", "label", "count", "avg_impact"}.issubset(first_vec.keys())
             assert first_vec["avg_impact"] > 0
 
-            assert any(wave["indicator"] == shared_vpa for wave in body["top_waves"])
+            assert any(
+                wave["cluster_type"] == "upi"
+                and wave["indicator"] == "Redacted UPI Handle"
+                and shared_vpa not in wave["indicator"]
+                for wave in body["top_waves"]
+            )
     finally:
         _cleanup(user_ids, report_ids)
 
@@ -210,9 +222,12 @@ def test_quick_scan_is_stateless_and_authenticated(monkeypatch: pytest.MonkeyPat
         _cleanup(user_ids, [], domains=[lookalike_domain])
 
 
-def test_chrome_extension_cors_preflight_for_quick_scan_and_submit() -> None:
-    """CORS preflight allows chrome-extension://* origins on /reports/quick-scan and /reports/submit."""
+def test_chrome_extension_cors_preflight_for_quick_scan_and_submit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CORS preflight allows only explicitly configured ALLOWED_EXTENSION_IDS origins."""
     origin = "chrome-extension://abcdefghijklmnop"
+    monkeypatch.setenv("ALLOWED_EXTENSION_IDS", "abcdefghijklmnop")
     with TestClient(app) as client:
         for path in ("/reports/quick-scan", "/reports/submit"):
             preflight = client.options(
@@ -225,3 +240,12 @@ def test_chrome_extension_cors_preflight_for_quick_scan_and_submit() -> None:
             )
             assert preflight.status_code == 200
             assert preflight.headers.get("access-control-allow-origin") == origin
+
+        blocked = client.options(
+            "/reports/quick-scan",
+            headers={
+                "Origin": "chrome-extension://unlistedbadextid",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert blocked.headers.get("access-control-allow-origin") is None

@@ -113,6 +113,7 @@ def test_submit_sms_refined_by_mocked_gemini(monkeypatch: pytest.MonkeyPatch) ->
         prompt_text = sent_json["contents"][0]["parts"][0]["text"]
         assert "78/100" not in prompt_text
         assert "preliminary" not in prompt_text.lower()
+        assert "<untrusted_input>" in prompt_text
         return httpx.Response(status_code=200, json=gemini_payload)
 
     monkeypatch.setattr(httpx.Client, "post", fake_post)
@@ -136,7 +137,8 @@ def test_submit_sms_refined_by_mocked_gemini(monkeypatch: pytest.MonkeyPatch) ->
             body = res.json()
             report_ids.append(body["id"])
 
-            assert body["risk_score"] == 4.0
+            # Strict monotonic scoring: Gemini cannot lower score below Layer 1 (78) on its own.
+            assert body["risk_score"] == 78.0
             assert body["status"] == "Auto-scored"
             feat_map = {f["feature_name"]: f for f in body["risk_features"]}
             assert "ai_semantic_verdict" in feat_map

@@ -11,7 +11,7 @@ from sqlalchemy import delete
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Report, ReviewLog, RiskFeature, User, WhoisData
+from app.models import Report, ReviewLog, RiskFeature, User, UserRole, WhoisData
 
 
 def _register_and_login(
@@ -22,10 +22,17 @@ def _register_and_login(
 ) -> tuple[int, str]:
     reg = client.post(
         "/auth/register",
-        json={"email": email, "password": password, "role": role},
+        json={"email": email, "password": password},
     )
     assert reg.status_code == 201, reg.text
     user_id = reg.json()["id"]
+
+    if role != "User":
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            assert user is not None
+            user.role = UserRole(role)
+            db.commit()
 
     login = client.post("/auth/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text
@@ -33,8 +40,9 @@ def _register_and_login(
     return user_id, token
 
 
-def test_openapi_routes_and_cors_headers() -> None:
-    """All API routes appear in /openapi.json and CORS permits localhost & Chrome extensions."""
+def test_openapi_routes_and_cors_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All API routes appear in /openapi.json and CORS permits localhost & allowlisted extensions."""
+    monkeypatch.setenv("ALLOWED_EXTENSION_IDS", "abcdefghijklmnop")
     with TestClient(app) as client:
         openapi_res = client.get("/openapi.json")
         assert openapi_res.status_code == 200
@@ -67,6 +75,15 @@ def test_openapi_routes_and_cors_headers() -> None:
             )
             assert preflight.status_code == 200
             assert preflight.headers.get("access-control-allow-origin") == origin
+
+        blocked_preflight = client.options(
+            "/auth/login",
+            headers={
+                "Origin": "chrome-extension://evilunlistedid000",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert blocked_preflight.headers.get("access-control-allow-origin") is None
 
 
 def test_full_api_workflow_rbac_lifecycle_feed_and_analytics(

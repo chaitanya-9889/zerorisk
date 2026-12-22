@@ -12,8 +12,9 @@ from sqlalchemy import delete
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import Report, ReportChannel, ReportStatus, ReviewLog, RiskFeature, User
+from app.models import Report, ReportChannel, ReportStatus, ReviewLog, RiskFeature, User, UserRole
 from app.services.clustering import attach_wave_clusters
+from app.services.pii_masker import extract_pii_hashes, mask_pii
 
 
 @dataclass
@@ -40,9 +41,15 @@ def _register_and_login(
     password: str,
     role: str = "User",
 ) -> tuple[int, dict[str, str]]:
-    reg = client.post("/auth/register", json={"email": email, "password": password, "role": role})
+    reg = client.post("/auth/register", json={"email": email, "password": password})
     assert reg.status_code == 201, reg.text
     uid = reg.json()["id"]
+    if role != "User":
+        with SessionLocal() as db:
+            user = db.get(User, uid)
+            assert user is not None
+            user.role = UserRole(role)
+            db.commit()
     login = client.post("/auth/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text
     return uid, {"Authorization": f"Bearer {login.json()['access_token']}"}
@@ -174,13 +181,14 @@ def test_analyst_queue_lifecycle_and_public_feed_wave_isolation(
     try:
         with TestClient(app) as client:
             u_id, user_hdr = _register_and_login(client, f"u-{suffix}@example.com", password, "User")
+            u2_id, user2_hdr = _register_and_login(client, f"u2-{suffix}@example.com", password, "User")
             a_id, analyst_hdr = _register_and_login(
                 client, f"a-{suffix}@example.com", password, "Analyst"
             )
             ad_id, admin_hdr = _register_and_login(
                 client, f"ad-{suffix}@example.com", password, "Admin"
             )
-            user_ids.extend([u_id, a_id, ad_id])
+            user_ids.extend([u_id, u2_id, a_id, ad_id])
 
             # RBAC: User gets 403, Analyst and Admin get 200.
             assert client.get("/analyst/queue", headers=user_hdr).status_code == 403
@@ -188,7 +196,7 @@ def test_analyst_queue_lifecycle_and_public_feed_wave_isolation(
             assert client.get("/analyst/queue", headers=admin_hdr).status_code == 200
 
             shared_vpa = f"scam{suffix}@ybl"
-            # Create two SMS reports sharing the same UPI VPA plus one distinct image report.
+            # Two distinct reporters create SMS reports sharing the same hashed UPI VPA.
             r1 = client.post(
                 "/reports/submit",
                 json={"channel": "sms", "content": f"URGENT {suffix}: Pay KYC fee to {shared_vpa} now"},
@@ -197,18 +205,19 @@ def test_analyst_queue_lifecycle_and_public_feed_wave_isolation(
             r2 = client.post(
                 "/reports/submit",
                 json={"channel": "sms", "content": f"FASTag notice {suffix}: Send Rs 10 to {shared_vpa}"},
-                headers=user_hdr,
+                headers=user2_hdr,
             )
             assert r1.status_code == 201 and r2.status_code == 201
             r1_id, r2_id = r1.json()["id"], r2.json()["id"]
             report_ids.extend([r1_id, r2_id])
 
-            # Insert an image report directly in DB for deterministic offline channel="image" filter testing.
+            # Insert a PII-masked image report from a third distinct user with hashed UPI feature.
+            raw_img_summary = f"[Image/QR Scan - qr_code] UPI QR (VPA: {shared_vpa}) {suffix}"
             with SessionLocal() as db:
                 img_report = Report(
-                    user_id=u_id,
+                    user_id=a_id,
                     channel=ReportChannel.IMAGE,
-                    content=f"[Image/QR Scan - qr_code] UPI QR (VPA: {shared_vpa}) {suffix}",
+                    content=mask_pii(raw_img_summary)[0],
                     risk_score=92.0,
                     status=ReportStatus.AUTO_SCORED,
                 )
@@ -218,11 +227,21 @@ def test_analyst_queue_lifecycle_and_public_feed_wave_isolation(
                     RiskFeature(
                         report_id=img_report.id,
                         feature_name="upi_receive_money_trap",
-                        feature_value=shared_vpa,
+                        feature_value="[UPI_ID]",
                         impact_score=0.9,
                         description="QR framed as refund lure.",
                     )
                 )
+                for feat_name, prefixed_hash in extract_pii_hashes(raw_img_summary):
+                    db.add(
+                        RiskFeature(
+                            report_id=img_report.id,
+                            feature_name=feat_name,
+                            feature_value=prefixed_hash,
+                            impact_score=0.0,
+                            description="Hashed PII clustering signature.",
+                        )
+                    )
                 db.commit()
                 img_id = img_report.id
                 report_ids.append(img_id)
@@ -301,7 +320,12 @@ def test_analyst_queue_lifecycle_and_public_feed_wave_isolation(
             assert img_feed_items[0]["wave_cluster"]["match_count"] == 2
             assert img_feed_items[0]["wave_cluster"]["is_active_wave"] is True
             assert img_feed_items[0]["wave_cluster"]["label"] == "Active Wave — Seen 2 Times"
-            assert any(w["indicator"] == shared_vpa for w in feed_img.json()["top_waves"])
+            assert any(
+                w["cluster_type"] == "upi"
+                and w["indicator"] == "Redacted UPI Handle"
+                and shared_vpa not in w["indicator"]
+                for w in feed_img.json()["top_waves"]
+            )
 
             # Transition r2 to False Positive; ensure it leaves queue and never enters public feed.
             assert (
