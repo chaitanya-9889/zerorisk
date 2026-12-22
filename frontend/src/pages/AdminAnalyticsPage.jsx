@@ -1,14 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  Activity,
-  AlertCircle,
-  BarChart3,
-  Clock,
-  Flame,
-  RefreshCw,
-  ShieldAlert,
-  ShieldCheck,
-} from 'lucide-react'
+import { AlertCircle, Loader2, RefreshCw } from 'lucide-react'
 import {
   Area,
   AreaChart,
@@ -27,25 +18,33 @@ import apiClient, { extractApiError } from '../api/client'
 
 const CHANNEL_DISPLAY = [
   { key: 'url', label: 'URL', color: '#22d3ee' },
-  { key: 'sms', label: 'SMS', color: '#fbbf24' },
-  { key: 'email', label: 'Email', color: '#818cf8' },
-  { key: 'image', label: 'Image / QR', color: '#fb7185' },
+  { key: 'sms', label: 'SMS', color: '#64748b' },
+  { key: 'email', label: 'Email', color: '#38bdf8' },
+  { key: 'image', label: 'Image / QR', color: '#f87171' },
 ]
 
 const STATUS_COLORS = {
-  Confirmed: '#fb7185',
-  'False Positive': '#34d399',
-  'Under Review': '#fbbf24',
+  Confirmed: '#ef4444',
+  'False Positive': '#10b981',
+  'Under Review': '#f59e0b',
   'Auto-scored': '#22d3ee',
-  Submitted: '#94a3b8',
+  Submitted: '#475569',
 }
 
 const TOOLTIP_STYLE = {
-  backgroundColor: '#0f172a',
+  backgroundColor: '#0B0E14',
   border: '1px solid #334155',
-  borderRadius: '10px',
-  color: '#f8fafc',
+  borderRadius: '8px',
+  color: '#f4f4f5',
   fontSize: '12px',
+  fontFamily: '"IBM Plex Mono", monospace',
+  boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+}
+
+const AXIS_TICK = {
+  fill: '#94a3b8',
+  fontSize: 11,
+  fontFamily: '"IBM Plex Mono", monospace',
 }
 
 function formatShortDay(dateStr) {
@@ -136,26 +135,17 @@ export default function AdminAnalyticsPage() {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
       {/* Header */}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-rose-500/30 bg-rose-500/10 px-3 py-1 text-xs font-semibold text-rose-300">
-            <BarChart3 className="h-3.5 w-3.5" />
-            <span>Platform Telemetry &amp; Model Accuracy</span>
-          </div>
-          <h1 className="mt-3 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            Admin Analytics Dashboard
-          </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Real-time submission volume, analyst verdict precision, 14-day trend, and active scam
-            vectors.
-          </p>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-xl font-semibold tracking-tight text-white">Admin Analytics</h1>
+          <span className="text-xs text-zinc-400">Submission telemetry and verdict accuracy</span>
         </div>
 
         <button
           type="button"
           onClick={loadAnalytics}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#12161F]/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-slate-500 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
@@ -165,113 +155,100 @@ export default function AdminAnalyticsPage() {
       {error && (
         <div
           role="alert"
-          className="mb-6 flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200"
+          className="mb-5 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2.5 text-xs text-red-300"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
           <span>{error}</span>
         </div>
       )}
 
       {loading && !data ? (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="h-24 animate-pulse rounded-xl border border-slate-800 bg-slate-900/70"
-              />
-            ))}
-          </div>
-          <div className="grid gap-6 lg:grid-cols-2">
-            {[0, 1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="h-80 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/70"
-              />
-            ))}
-          </div>
+        <div className="glass-panel flex min-h-[260px] items-center justify-center text-xs text-zinc-400">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-cyan-400" />
+          Loading analytics...
         </div>
       ) : data ? (
         <>
-          {/* Top KPI Row */}
-          <div data-testid="admin-kpi-grid" className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Total Submissions</span>
-                <Activity className="h-4 w-4 text-cyan-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-white">{data.total_reports}</p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Reviewed verdicts: {data.reviewed_count}
+          {/* Flat Hairline KPI Strip */}
+          <div
+            data-testid="admin-kpi-grid"
+            className="glass-panel mb-5 grid grid-cols-2 divide-x divide-y divide-slate-800/80 overflow-hidden lg:grid-cols-4 lg:divide-y-0"
+          >
+            <div className="px-4 py-3.5">
+              <p className="text-[11px] text-zinc-400">Total Submissions</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-white">
+                {data.total_reports}
+              </p>
+              <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
+                {data.reviewed_count} reviewed
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>False-Positive Rate</span>
-                <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-emerald-400">{fpRatePct}%</p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {data.confirmed_count} Confirmed vs. {data.false_positive_count} False Positive
+            <div className="px-4 py-3.5">
+              <p className="text-[11px] text-zinc-400">False-Positive Rate</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-400">
+                {fpRatePct}%
+              </p>
+              <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
+                {data.confirmed_count} conf / {data.false_positive_count} fp
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Average Risk Score</span>
-                <ShieldAlert className="h-4 w-4 text-rose-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-rose-400">
+            <div className="px-4 py-3.5">
+              <p className="text-[11px] text-zinc-400">Average Risk Score</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-red-400">
                 {Number(data.average_risk_score || 0).toFixed(1)}
-                <span className="text-xs font-normal text-slate-400"> / 100</span>
+                <span className="ml-1 text-xs font-normal text-zinc-500">/ 100</span>
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {data.high_risk_count} High-Risk (&ge; 70)
+              <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
+                {data.high_risk_count} high risk (&ge; 70)
               </p>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <span>Pending Analyst Queue</span>
-                <Clock className="h-4 w-4 text-amber-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-amber-300">{data.pending_review_count}</p>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Auto-scored &amp; Under Review
+            <div className="px-4 py-3.5">
+              <p className="text-[11px] text-zinc-400">Pending Queue</p>
+              <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-cyan-300">
+                {data.pending_review_count}
               </p>
+              <p className="mt-1 text-[11px] text-zinc-500">Auto-scored &amp; Under Review</p>
             </div>
           </div>
 
           {data.total_reports === 0 ? (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-10 text-center">
-              <p className="text-sm font-medium text-slate-300">
-                No reports recorded yet. Submit a URL, SMS, email, or Image / QR scan to populate
-                platform charts.
-              </p>
+            <div className="glass-panel p-10 text-center text-[13px] text-zinc-300">
+              No reports recorded yet. Submit a scan to populate telemetry charts.
             </div>
           ) : (
             <>
               {/* Charts Grid */}
-              <div data-testid="admin-charts-grid" className="grid gap-6 lg:grid-cols-2">
+              <div data-testid="admin-charts-grid" className="grid gap-5 lg:grid-cols-2">
                 {/* Chart 1: Submission Volume by Channel */}
-                <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-                  <div className="mb-4 flex items-center justify-between">
-                    <div>
-                      <h2 className="text-sm font-bold text-white">Submission Volume by Channel</h2>
-                      <p className="text-xs text-slate-400">
-                        Multi-channel distribution across URL, SMS, Email, and Image / QR
-                      </p>
-                    </div>
+                <section className="glass-panel p-4 sm:p-5">
+                  <div className="mb-4 flex items-baseline justify-between gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                      Volume by Channel
+                    </h2>
+                    <span className="text-[11px] text-zinc-500">All submissions</span>
                   </div>
-                  <div className="h-64 w-full min-w-0">
+                  <div className="h-60 w-full min-w-0">
                     <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                      <BarChart data={channelChartData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                        <XAxis dataKey="name" stroke="#94a3b8" fontSize={12} />
-                        <YAxis allowDecimals={false} stroke="#94a3b8" fontSize={12} />
-                        <Tooltip contentStyle={TOOLTIP_STYLE} />
-                        <Bar dataKey="count" name="Reports" radius={[6, 6, 0, 0]}>
+                      <BarChart
+                        data={channelChartData}
+                        margin={{ top: 4, right: 8, left: -16, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                        <XAxis
+                          dataKey="name"
+                          tick={AXIS_TICK}
+                          axisLine={{ stroke: '#334155' }}
+                          tickLine={false}
+                        />
+                        <YAxis allowDecimals={false} tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                        <Tooltip
+                          contentStyle={TOOLTIP_STYLE}
+                          cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                        />
+                        <Bar dataKey="count" name="Reports" radius={[4, 4, 0, 0]} maxBarSize={56}>
                           {channelChartData.map((entry) => (
                             <Cell key={entry.name} fill={entry.color} />
                           ))}
@@ -282,15 +259,17 @@ export default function AdminAnalyticsPage() {
                 </section>
 
                 {/* Chart 2: Verdict & Lifecycle Breakdown */}
-                <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-                  <div className="mb-4">
-                    <h2 className="text-sm font-bold text-white">Verdict &amp; Lifecycle Breakdown</h2>
-                    <p className="text-xs text-slate-400">
-                      Current status split across all {data.total_reports} submitted reports
-                    </p>
+                <section className="glass-panel p-4 sm:p-5">
+                  <div className="mb-4 flex items-baseline justify-between gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                      Lifecycle Breakdown
+                    </h2>
+                    <span className="font-mono text-[11px] tabular-nums text-zinc-500">
+                      n = {data.total_reports}
+                    </span>
                   </div>
-                  <div className="grid items-center gap-4 sm:grid-cols-[220px_1fr]">
-                    <div className="h-56 w-full min-w-0">
+                  <div className="grid items-center gap-4 sm:grid-cols-[200px_1fr]">
+                    <div className="h-52 w-full min-w-0">
                       <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                         <PieChart>
                           <Pie
@@ -300,13 +279,15 @@ export default function AdminAnalyticsPage() {
                             cx="50%"
                             cy="50%"
                             innerRadius={52}
-                            outerRadius={82}
-                            paddingAngle={3}
+                            outerRadius={78}
+                            paddingAngle={2}
+                            stroke="#0B0E14"
+                            strokeWidth={2}
                           >
                             {activeVerdictSlices.map((entry) => (
                               <Cell
                                 key={entry.status}
-                                fill={STATUS_COLORS[entry.status] || '#64748b'}
+                                fill={STATUS_COLORS[entry.status] || '#475569'}
                               />
                             ))}
                           </Pie>
@@ -314,23 +295,20 @@ export default function AdminAnalyticsPage() {
                         </PieChart>
                       </ResponsiveContainer>
                     </div>
-                    <div className="space-y-2">
+                    <div className="divide-y divide-slate-800/80 border-b border-t border-slate-800/80 text-xs">
                       {verdictChartData.map((row) => (
-                        <div
-                          key={row.status}
-                          className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
-                        >
+                        <div key={row.status} className="flex items-center justify-between py-2">
                           <div className="flex items-center gap-2">
                             <span
-                              className="h-2.5 w-2.5 rounded-full"
-                              style={{ backgroundColor: STATUS_COLORS[row.status] || '#64748b' }}
+                              className="h-2 w-2 rounded-sm"
+                              style={{ backgroundColor: STATUS_COLORS[row.status] || '#475569' }}
                             />
-                            <span className="font-medium text-slate-200">{row.status}</span>
+                            <span className="text-zinc-300">{row.status}</span>
                           </div>
-                          <div className="flex items-center gap-2 font-mono">
-                            <span className="font-semibold text-white">{row.count}</span>
-                            <span className="text-slate-400">({row.percentage}%)</span>
-                          </div>
+                          <span className="font-mono tabular-nums text-zinc-100">
+                            {row.count}{' '}
+                            <span className="text-zinc-500">({row.percentage}%)</span>
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -338,45 +316,45 @@ export default function AdminAnalyticsPage() {
                 </section>
 
                 {/* Chart 3: 14-Day Submission Trend */}
-                <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-                  <div className="mb-4">
-                    <h2 className="text-sm font-bold text-white">14-Day Submission Trend</h2>
-                    <p className="text-xs text-slate-400">
-                      Daily total submissions vs. confirmed scams over the trailing 14 days
-                    </p>
+                <section className="glass-panel p-4 sm:p-5">
+                  <div className="mb-4 flex items-baseline justify-between gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                      14-Day Trend
+                    </h2>
+                    <span className="text-[11px] text-zinc-500">Total vs Confirmed</span>
                   </div>
-                  <div className="h-64 w-full min-w-0">
+                  <div className="h-60 w-full min-w-0">
                     <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                      <AreaChart data={dailyTrendData} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
-                        <defs>
-                          <linearGradient id="zrTotalGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.35} />
-                            <stop offset="95%" stopColor="#22d3ee" stopOpacity={0.02} />
-                          </linearGradient>
-                          <linearGradient id="zrConfGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#fb7185" stopOpacity={0.35} />
-                            <stop offset="95%" stopColor="#fb7185" stopOpacity={0.02} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                        <XAxis dataKey="dayLabel" stroke="#94a3b8" fontSize={11} />
-                        <YAxis allowDecimals={false} stroke="#94a3b8" fontSize={12} />
+                      <AreaChart
+                        data={dailyTrendData}
+                        margin={{ top: 4, right: 8, left: -16, bottom: 0 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
+                        <XAxis
+                          dataKey="dayLabel"
+                          tick={AXIS_TICK}
+                          axisLine={{ stroke: '#334155' }}
+                          tickLine={false}
+                        />
+                        <YAxis allowDecimals={false} tick={AXIS_TICK} axisLine={false} tickLine={false} />
                         <Tooltip contentStyle={TOOLTIP_STYLE} />
                         <Area
                           type="monotone"
                           dataKey="total"
                           name="Total"
                           stroke="#22d3ee"
-                          fill="url(#zrTotalGrad)"
-                          strokeWidth={2}
+                          fill="#22d3ee"
+                          fillOpacity={0.1}
+                          strokeWidth={1.75}
                         />
                         <Area
                           type="monotone"
                           dataKey="confirmed"
                           name="Confirmed"
-                          stroke="#fb7185"
-                          fill="url(#zrConfGrad)"
-                          strokeWidth={2}
+                          stroke="#f87171"
+                          fill="#f87171"
+                          fillOpacity={0.12}
+                          strokeWidth={1.75}
                         />
                       </AreaChart>
                     </ResponsiveContainer>
@@ -384,15 +362,15 @@ export default function AdminAnalyticsPage() {
                 </section>
 
                 {/* Chart 4: Trending Attack Vectors */}
-                <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-                  <div className="mb-4">
-                    <h2 className="text-sm font-bold text-white">Trending Attack Vectors</h2>
-                    <p className="text-xs text-slate-400">
-                      Most frequent positive-impact red flags triggered across reports
-                    </p>
+                <section className="glass-panel p-4 sm:p-5">
+                  <div className="mb-4 flex items-baseline justify-between gap-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                      Trending Attack Vectors
+                    </h2>
+                    <span className="text-[11px] text-zinc-500">Positive risk signals</span>
                   </div>
                   {vectorChartData.length === 0 ? (
-                    <div className="flex h-56 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/60 text-xs text-slate-400">
+                    <div className="flex h-56 items-center justify-center border-t border-slate-800/80 text-xs text-zinc-500">
                       No positive-impact risk vectors recorded yet.
                     </div>
                   ) : (
@@ -402,33 +380,49 @@ export default function AdminAnalyticsPage() {
                           <BarChart
                             data={vectorChartData}
                             layout="vertical"
-                            margin={{ top: 4, right: 16, left: 10, bottom: 0 }}
+                            margin={{ top: 0, right: 12, left: 6, bottom: 0 }}
                           >
-                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                            <XAxis type="number" allowDecimals={false} stroke="#94a3b8" fontSize={11} />
+                            <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" horizontal={false} />
+                            <XAxis
+                              type="number"
+                              allowDecimals={false}
+                              tick={AXIS_TICK}
+                              axisLine={{ stroke: '#334155' }}
+                              tickLine={false}
+                            />
                             <YAxis
                               type="category"
                               dataKey="shortLabel"
                               width={140}
-                              stroke="#cbd5e1"
-                              fontSize={11}
+                              tick={{ fill: '#cbd5e1', fontSize: 11 }}
+                              axisLine={false}
+                              tickLine={false}
                             />
-                            <Tooltip contentStyle={TOOLTIP_STYLE} />
-                            <Bar dataKey="count" name="Triggers" fill="#f97316" radius={[0, 6, 6, 0]} />
+                            <Tooltip
+                              contentStyle={TOOLTIP_STYLE}
+                              cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                            />
+                            <Bar
+                              dataKey="count"
+                              name="Triggers"
+                              fill="#d97706"
+                              radius={[0, 4, 4, 0]}
+                              maxBarSize={18}
+                            />
                           </BarChart>
                         </ResponsiveContainer>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <div className="grid grid-cols-1 gap-x-6 border-t border-slate-800/80 pt-2 text-[11px] sm:grid-cols-2">
                         {data.trending_vectors.slice(0, 6).map((vec) => (
                           <div
                             key={vec.vector_name}
-                            className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-[11px]"
+                            className="flex items-center justify-between border-b border-slate-800/80 py-1.5"
                           >
-                            <span className="truncate font-medium text-slate-200" title={vec.vector_name}>
+                            <span className="truncate text-zinc-300" title={vec.vector_name}>
                               {vec.label}
                             </span>
-                            <span className="ml-2 shrink-0 font-mono text-amber-300">
+                            <span className="ml-2 shrink-0 font-mono tabular-nums text-amber-300">
                               {vec.count}x (+{Number(vec.avg_impact).toFixed(2)})
                             </span>
                           </div>
@@ -439,40 +433,41 @@ export default function AdminAnalyticsPage() {
                 </section>
               </div>
 
-              {/* Active Scam Waves Summary */}
-              <section className="mt-6 rounded-2xl border border-slate-800 bg-slate-900/80 p-5">
-                <div className="mb-3 flex items-center gap-2">
-                  <Flame className="h-4 w-4 text-amber-400" />
-                  <h2 className="text-sm font-bold text-white">Active Scam Waves (Top Clusters)</h2>
+              {/* Active Scam Waves Table */}
+              <section className="glass-panel mt-5 overflow-hidden">
+                <div className="border-b border-slate-800/80 px-4 py-3 sm:px-5">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                    Active Scam Waves
+                  </h2>
                 </div>
                 {!data.top_waves || data.top_waves.length === 0 ? (
-                  <p className="text-xs text-slate-400">
+                  <p className="px-4 py-6 text-xs text-zinc-500 sm:px-5">
                     No multi-report scam waves detected in the recent corpus yet.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
-                        <tr className="border-b border-slate-800 text-slate-400">
-                          <th className="pb-2 pr-4 font-semibold">Shared Indicator</th>
-                          <th className="pb-2 pr-4 font-semibold">Cluster Type</th>
-                          <th className="pb-2 pr-4 font-semibold">Reports</th>
-                          <th className="pb-2 font-semibold">Latest Seen</th>
+                        <tr className="border-b border-slate-800/80 bg-[#0B0E14]/60 text-[11px] uppercase tracking-wider text-zinc-500">
+                          <th className="py-2 pl-5 pr-4 font-medium">Shared Indicator</th>
+                          <th className="px-4 py-2 font-medium">Type</th>
+                          <th className="px-4 py-2 font-medium">Reports</th>
+                          <th className="py-2 pl-4 pr-5 font-medium">Latest Seen</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/70">
                         {data.top_waves.map((wave) => (
-                          <tr key={wave.cluster_key}>
-                            <td className="py-2.5 pr-4 font-mono text-amber-300">
+                          <tr key={wave.cluster_key} className="hover:bg-slate-800/30">
+                            <td className="py-2.5 pl-5 pr-4 font-mono text-amber-300">
                               {wave.indicator}
                             </td>
-                            <td className="py-2.5 pr-4 uppercase text-slate-300">
+                            <td className="px-4 py-2.5 font-mono uppercase text-zinc-300">
                               {wave.cluster_type}
                             </td>
-                            <td className="py-2.5 pr-4 font-semibold text-white">
+                            <td className="px-4 py-2.5 font-mono font-medium tabular-nums text-zinc-100">
                               {wave.match_count}
                             </td>
-                            <td className="py-2.5 text-slate-400">
+                            <td className="py-2.5 pl-4 pr-5 font-mono tabular-nums text-zinc-500">
                               {wave.latest_seen_at
                                 ? new Date(wave.latest_seen_at).toLocaleString()
                                 : 'N/A'}

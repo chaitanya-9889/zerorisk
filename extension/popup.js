@@ -309,7 +309,7 @@ function renderScanResult(scan) {
   const score = Math.max(0, Math.min(100, Math.round(Number(scan.risk_score || 0))))
   const level = scan.risk_level || (score >= 70 ? 'High' : score >= 30 ? 'Medium' : 'Low')
   const toneClass = score >= 70 ? 'tone-high' : score >= 30 ? 'tone-medium' : 'tone-low'
-  const fillColor = score >= 70 ? '#fb7185' : score >= 30 ? '#fbbf24' : '#34d399'
+  const fillColor = score >= 70 ? '#ef4444' : score >= 30 ? '#f59e0b' : '#10b981'
 
   resultScore.textContent = `${score} / 100`
   resultScore.className = `score-value ${toneClass}`

@@ -1,20 +1,7 @@
-import {
-  BarChart3,
-  ClipboardCheck,
-  FileSearch,
-  Globe,
-  LogOut,
-  ScanSearch,
-  ShieldAlert,
-} from 'lucide-react'
+import { LogOut } from 'lucide-react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-
-const ROLE_BADGE_STYLES = {
-  User: 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300',
-  Analyst: 'border-amber-500/30 bg-amber-500/10 text-amber-300',
-  Admin: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
-}
+import ZeroRiskLogo from './ZeroRiskLogo'
 
 export default function Navbar() {
   const { user, isAuthenticated, logout } = useAuth()
@@ -26,76 +13,61 @@ export default function Navbar() {
   }
 
   const navLinkClass = ({ isActive }) =>
-    `inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+    `inline-flex items-center whitespace-nowrap rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors ${
       isActive
-        ? 'bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-500/30'
-        : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+        ? 'border border-cyan-400/60 bg-cyan-400/10 text-cyan-300'
+        : 'border border-transparent text-zinc-400 hover:text-zinc-100'
     }`
 
   const isAnalystOrAdmin = user?.role === 'Analyst' || user?.role === 'Admin'
   const isAdmin = user?.role === 'Admin'
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <div className="flex items-center gap-6">
-          <Link to={isAuthenticated ? '/scan' : '/login'} className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 shadow-lg shadow-cyan-500/20">
-              <ShieldAlert className="h-5 w-5 text-white" />
-            </div>
-            <div>
-              <span className="text-base font-bold tracking-tight text-white">ZeroRisk</span>
-              <span className="ml-2 hidden rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:inline-block">
-                Threat Portal
-              </span>
-            </div>
+    <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0B0E14]/85 backdrop-blur-md">
+      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="flex min-w-0 items-center gap-5">
+          <Link to={isAuthenticated ? '/scan' : '/login'} className="shrink-0">
+            <ZeroRiskLogo size={24} showWordmark />
           </Link>
 
-          <nav className="flex flex-wrap items-center gap-1.5">
+          <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary">
             {isAuthenticated && (
               <>
                 <NavLink to="/scan" className={navLinkClass}>
-                  <ScanSearch className="h-4 w-4" />
-                  <span>Scan</span>
+                  Scan
                 </NavLink>
                 <NavLink to="/my-reports" className={navLinkClass}>
-                  <FileSearch className="h-4 w-4" />
-                  <span>My Reports</span>
+                  My Reports
                 </NavLink>
               </>
             )}
 
             <NavLink to="/feed" className={navLinkClass}>
-              <Globe className="h-4 w-4" />
-              <span>Community Feed</span>
+              Community Feed
             </NavLink>
 
             {isAuthenticated && isAnalystOrAdmin && (
               <NavLink to="/analyst" className={navLinkClass}>
-                <ClipboardCheck className="h-4 w-4" />
-                <span>Analyst Queue</span>
+                Analyst Queue
               </NavLink>
             )}
 
             {isAuthenticated && isAdmin && (
               <NavLink to="/admin" className={navLinkClass}>
-                <BarChart3 className="h-4 w-4" />
-                <span>Admin Analytics</span>
+                Admin Analytics
               </NavLink>
             )}
           </nav>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-3">
           {isAuthenticated && user ? (
             <>
-              <div className="hidden items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-1.5 sm:flex">
-                <span className="max-w-[200px] truncate text-xs text-slate-300">{user.email}</span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                    ROLE_BADGE_STYLES[user.role] || ROLE_BADGE_STYLES.User
-                  }`}
-                >
+              <div className="hidden items-center gap-2 md:flex">
+                <span className="max-w-[200px] truncate font-mono text-xs text-zinc-400">
+                  {user.email}
+                </span>
+                <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-xs font-medium text-cyan-300">
                   {user.role}
                 </span>
               </div>
@@ -103,7 +75,7 @@ export default function Navbar() {
                 type="button"
                 data-testid="nav-logout-btn"
                 onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-rose-500/50 hover:bg-rose-500/10 hover:text-rose-200"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/60 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-red-500/70 hover:bg-red-500/15 hover:text-red-400"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>Logout</span>
@@ -111,15 +83,12 @@ export default function Navbar() {
             </>
           ) : (
             <div className="flex items-center gap-2">
-              <Link
-                to="/login"
-                className="rounded-lg px-3 py-1.5 text-sm font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
-              >
+              <NavLink to="/login" className={navLinkClass}>
                 Sign In
-              </Link>
+              </NavLink>
               <Link
                 to="/register"
-                className="rounded-lg bg-cyan-500 px-3.5 py-1.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+                className="rounded-lg border border-slate-700/80 bg-slate-900/70 px-3.5 py-1.5 text-[13px] font-medium text-zinc-100 transition-colors hover:border-slate-500"
               >
                 Create Account
               </Link>

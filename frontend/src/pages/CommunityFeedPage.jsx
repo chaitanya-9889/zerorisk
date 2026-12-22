@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react'
 import {
   AlertCircle,
-  AlertTriangle,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
-  Flame,
-  Globe,
   Link2,
   Loader2,
   Mail,
@@ -15,7 +12,6 @@ import {
   QrCode,
   RefreshCw,
   Search,
-  ShieldAlert,
 } from 'lucide-react'
 import apiClient, { extractApiError } from '../api/client'
 
@@ -54,10 +50,10 @@ function formatRelativeTime(isoValue, referenceMs) {
   return `${Math.floor(diffSec / 86400)}d ago`
 }
 
-function scorePillClass(score) {
-  if (score >= 70) return 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-  if (score >= 30) return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-  return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+function scoreToneClass(score) {
+  if (score >= 70) return 'text-red-400'
+  if (score >= 30) return 'text-amber-400'
+  return 'text-emerald-400'
 }
 
 export default function CommunityFeedPage() {
@@ -148,7 +144,7 @@ export default function CommunityFeedPage() {
         setCopiedId((current) => (current === reportId ? null : current))
       }, 2000)
     } catch {
-      // Clipboard API may be unavailable in restricted contexts; fail silently.
+      // Clipboard API may be unavailable in restricted contexts.
     }
   }
 
@@ -161,72 +157,54 @@ export default function CommunityFeedPage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-      {/* Hero Header */}
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-            <Globe className="h-3.5 w-3.5" />
-            <span>Public Verified Scam Intelligence</span>
-          </div>
-          <h1 className="mt-3 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            Community Threat Feed
-          </h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Search <span className="font-semibold text-white">{total}</span> analyst-confirmed
-            phishing links, UPI/KYC lures, and QR scams (defanged for safe inspection).
-          </p>
+      {/* Header */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-xl font-semibold tracking-tight text-white">Community Feed</h1>
+          <span className="font-mono text-xs tabular-nums text-zinc-400">{total} confirmed</span>
         </div>
 
         <button
           type="button"
           onClick={handleRefresh}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-slate-500 hover:text-white disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#12161F]/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:border-slate-500 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </button>
       </div>
 
-      {/* Active Scam Waves Highlight Strip */}
+      {/* Compact Active Scam Waves Strip */}
       {topWaves.length > 0 && (
-        <div className="mb-6 rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-slate-900/90 to-rose-500/10 p-4">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
-            <Flame className="h-4 w-4 text-amber-400" />
-            <span>Active Confirmed Scam Waves (Click to Filter)</span>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {topWaves.map((wave) => {
-              const isActive = activeSearch === wave.indicator
-              return (
-                <button
-                  key={wave.cluster_key}
-                  type="button"
-                  onClick={() => handleWaveChipClick(wave.indicator)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
-                    isActive
-                      ? 'border-amber-300 bg-amber-400 text-slate-950'
-                      : 'border-amber-500/40 bg-slate-950/80 text-amber-200 hover:border-amber-400 hover:bg-amber-500/15'
-                  }`}
-                >
-                  <span className="font-mono">{wave.indicator}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                      isActive ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/20 text-amber-300'
-                    }`}
-                  >
-                    {wave.match_count}x
-                  </span>
-                </button>
-              )
-            })}
-          </div>
+        <div className="glass-panel mb-4 flex flex-wrap items-center gap-2 px-4 py-2.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            Active Waves:
+          </span>
+          {topWaves.map((wave) => {
+            const isActive = activeSearch === wave.indicator
+            return (
+              <button
+                key={wave.cluster_key}
+                type="button"
+                onClick={() => handleWaveChipClick(wave.indicator)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors ${
+                  isActive
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700/70 bg-[#0B0E14]/80 text-amber-300 hover:border-amber-500/50'
+                }`}
+              >
+                <span>{wave.indicator}</span>
+                <span className="tabular-nums text-zinc-400">{wave.match_count}x</span>
+              </button>
+            )
+          })}
         </div>
       )}
 
-      {/* Search & Channel Filters */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Search & Channel Tabs */}
+      <div className="glass-panel mb-5 flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5">
+        <div className="inline-flex rounded-lg border border-slate-800/80 bg-[#0B0E14]/80 p-0.5">
           {CHANNEL_FILTERS.map((ch) => (
             <button
               key={ch.id}
@@ -236,10 +214,10 @@ export default function CommunityFeedPage() {
                 setOffset(0)
                 setChannelFilter(ch.id)
               }}
-              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 channelFilter === ch.id
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'bg-slate-950 text-slate-400 hover:text-white'
+                  ? 'border border-cyan-400/60 bg-cyan-400/10 text-cyan-300'
+                  : 'border border-transparent text-zinc-400 hover:text-zinc-100'
               }`}
             >
               {ch.label}
@@ -247,20 +225,20 @@ export default function CommunityFeedPage() {
           ))}
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex w-full items-center gap-2 sm:w-auto">
+        <form onSubmit={handleSearchSubmit} className="flex w-full items-center gap-1.5 sm:w-auto">
           <div className="relative flex-1 sm:w-72">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Search keyword, domain, bank, or VPA..."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-white placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
+              className="w-full rounded-lg border border-slate-700/70 bg-[#0B0E14]/80 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder-zinc-500 transition-colors focus:border-cyan-400 focus:outline-none"
             />
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
+            className="rounded-lg bg-cyan-400 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-cyan-300"
           >
             Search
           </button>
@@ -273,7 +251,7 @@ export default function CommunityFeedPage() {
                 setSearchInput('')
                 setActiveSearch('')
               }}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-400 hover:text-white"
+              className="rounded-lg px-2 py-1.5 text-xs text-zinc-400 hover:text-zinc-100"
             >
               Clear
             </button>
@@ -284,27 +262,25 @@ export default function CommunityFeedPage() {
       {error && (
         <div
           role="alert"
-          className="mb-5 flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-200"
+          className="mb-5 flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2.5 text-xs text-red-300"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Threat Cards */}
+      {/* Feed Rows */}
       {loading ? (
-        <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/60 py-16 text-sm text-slate-400">
-          <Loader2 className="mr-2.5 h-5 w-5 animate-spin text-cyan-400" />
+        <div className="glass-panel flex items-center justify-center py-14 text-xs text-zinc-400">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-cyan-400" />
           Loading verified threats...
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-10 text-center">
-          <p className="text-sm font-medium text-slate-300">
-            No confirmed scam reports match your current filter or search query.
-          </p>
+        <div className="glass-panel p-10 text-center text-[13px] text-zinc-300">
+          No confirmed scam reports match your current filter or search query.
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="glass-panel divide-y divide-slate-800/80 overflow-hidden">
           {items.map((item) => {
             const meta = CHANNEL_META[item.channel] || CHANNEL_META.url
             const ChannelIcon = meta.icon
@@ -315,112 +291,95 @@ export default function CommunityFeedPage() {
             const isExpanded = Boolean(expandedIds[item.id])
             const visibleText = isLong && !isExpanded ? `${safeText.slice(0, 240)}...` : safeText
             const positiveFlags = (item.risk_features || []).filter((f) => Number(f.impact_score) > 0)
-            const flags = positiveFlags.length > 0 ? positiveFlags : (item.risk_features || []).slice(0, 3)
+            const flags =
+              positiveFlags.length > 0 ? positiveFlags : (item.risk_features || []).slice(0, 3)
 
             return (
               <article
                 key={item.id}
                 data-testid="feed-threat-card"
-                className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-lg shadow-black/30"
+                className="space-y-2.5 px-4 py-4 sm:px-5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold uppercase text-slate-200">
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] uppercase text-zinc-300">
                       <ChannelIcon className="h-3.5 w-3.5 text-cyan-400" />
                       {meta.label}
                     </span>
-
-                    <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-xs font-semibold text-rose-300">
-                      <ShieldAlert className="h-3.5 w-3.5" />
+                    <span className="rounded border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-300">
                       Confirmed
                     </span>
-
                     {wave?.is_active_wave && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-200">
-                        <Flame className="h-3.5 w-3.5 text-amber-400" />
+                      <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
                         {wave.label}
                       </span>
                     )}
-
                     <span
-                      className="text-xs text-slate-500"
+                      className="font-mono text-[11px] tabular-nums text-zinc-500"
                       title={new Date(item.updated_at || item.created_at).toLocaleString()}
                     >
                       {formatRelativeTime(item.updated_at || item.created_at, referenceMs)}
                     </span>
                   </div>
 
-                  <span
-                    className={`rounded-xl border px-3 py-1 text-xs font-bold ${scorePillClass(
-                      score,
-                    )}`}
-                  >
-                    Risk {score}/100
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`font-mono text-xs font-semibold tabular-nums ${scoreToneClass(
+                        score,
+                      )}`}
+                    >
+                      {score} / 100
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyDefanged(item.id, item.content)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-[#0B0E14]/80 px-2 py-1 text-[11px] font-medium text-zinc-300 transition-colors hover:border-slate-500 hover:text-zinc-100"
+                    >
+                      {copiedId === item.id ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span className="text-emerald-300">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy Defanged</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Defanged Plain-Text Indicator (never clickable) */}
-                <div className="mt-3.5 rounded-xl border border-slate-800 bg-slate-950/90 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      Defanged Threat Indicator
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {isLong && (
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(item.id)}
-                          className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300"
-                        >
-                          {isExpanded ? 'Show less' : 'Expand'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleCopyDefanged(item.id, item.content)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
-                      >
-                        {copiedId === item.id ? (
-                          <>
-                            <Check className="h-3 w-3 text-emerald-400" />
-                            <span className="text-emerald-300">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            <span>Copy Defanged</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                  <p
-                    data-testid="feed-defanged-text"
-                    className="break-all font-mono text-xs leading-relaxed text-slate-200"
-                  >
-                    {visibleText}
-                  </p>
-                </div>
+                <p
+                  data-testid="feed-defanged-text"
+                  className="break-all rounded-lg border border-slate-700/70 bg-[#0B0E14]/80 px-3 py-2 font-mono text-xs leading-relaxed text-zinc-100"
+                >
+                  {visibleText}
+                </p>
 
-                {/* Top Explainable Red Flags */}
-                {flags.length > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400">
-                      <AlertTriangle className="h-3 w-3 text-rose-400" />
-                      Why It Was Flagged:
-                    </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {flags.map((flag) => (
                       <span
                         key={flag.id || `${flag.feature_name}-${flag.feature_value}`}
                         title={flag.description}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-200"
+                        className="rounded border border-red-500/25 bg-red-500/10 px-1.5 py-0.5 font-mono text-[10px] text-red-300"
                       >
-                        <code className="text-rose-300">{flag.feature_name}</code>
-                        <span className="text-rose-200/75">({flag.feature_value})</span>
+                        {flag.feature_name} ({flag.feature_value})
                       </span>
                     ))}
                   </div>
-                )}
+                  {isLong && (
+                    <button
+                      type="button"
+                      onClick={() => toggleExpand(item.id)}
+                      className="text-[11px] font-medium text-cyan-400 underline-offset-2 hover:text-cyan-300 hover:underline"
+                    >
+                      {isExpanded ? 'Show less' : 'Expand'}
+                    </button>
+                  )}
+                </div>
               </article>
             )
           })}
@@ -429,11 +388,11 @@ export default function CommunityFeedPage() {
 
       {/* Pagination */}
       {total > PAGE_LIMIT && (
-        <div className="mt-6 flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-xs text-slate-300">
-          <span>
-            Page {currentPage} of {totalPages} ({total} total confirmed threats)
+        <div className="mt-4 flex items-center justify-between text-xs text-zinc-400">
+          <span className="font-mono tabular-nums">
+            Page {currentPage} / {totalPages} ({total} total)
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={offset === 0 || loading}
@@ -441,7 +400,7 @@ export default function CommunityFeedPage() {
                 setLoading(true)
                 setOffset((prev) => Math.max(0, prev - PAGE_LIMIT))
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-semibold text-slate-200 transition hover:border-slate-500 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-[#12161F]/80 px-2.5 py-1 font-medium text-zinc-200 transition-colors hover:border-slate-500 disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               <span>Previous</span>
@@ -453,7 +412,7 @@ export default function CommunityFeedPage() {
                 setLoading(true)
                 setOffset((prev) => prev + PAGE_LIMIT)
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-semibold text-slate-200 transition hover:border-slate-500 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700/80 bg-[#12161F]/80 px-2.5 py-1 font-medium text-zinc-200 transition-colors hover:border-slate-500 disabled:opacity-40"
             >
               <span>Next</span>
               <ChevronRight className="h-3.5 w-3.5" />
