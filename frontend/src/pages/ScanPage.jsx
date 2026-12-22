@@ -575,9 +575,9 @@ export default function ScanPage() {
       {/* Two-Column Split Dashboard */}
       <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
         {/* Left Column: Submit Card + Recent Scans Tray */}
-        <div className="flex flex-col gap-5 lg:col-span-5">
+        <div className="flex flex-col gap-5 self-start lg:col-span-5 lg:self-start">
           {/* Submit Threat to Scan Card */}
-          <div className="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-700/50 bg-[#12161F]/45 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-sm">
+          <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-700/50 bg-[#12161F]/45 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-sm">
             {/* Card Header */}
             <div className="flex items-center gap-3 border-b border-slate-800/80 px-5 py-4">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10 text-cyan-400">
@@ -618,7 +618,7 @@ export default function ScanPage() {
               onSubmit={handleSubmit}
               onPaste={handleFormPaste}
               onKeyDown={handleKeyDown}
-              className="flex flex-1 flex-col justify-between gap-4 p-5"
+              className="flex flex-col gap-4 p-5"
             >
               <div className="space-y-4">
               {error && (
