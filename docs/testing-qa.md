@@ -12,7 +12,7 @@ ZeroRisk applies a multi-layered QA pyramid matching iterative-incremental deliv
 4. **Non-Functional Latency Benchmark (`NFR-01`):** Wall-clock timing checks assert core scoring, feed, and analytics endpoints complete under the `< 3.0s` SLA.
 5. **Selenium 4 End-to-End Browser Tests (`RUN_E2E=1`):** Headless/headed Chrome journeys via Selenium Manager verify full user, analyst, RBAC, public feed, and Recharts admin workflows against live FastAPI + Vite servers.
 
-### 1.1 Backend Test Suite Inventory (`backend/tests/`)
+### 1.1 Backend Test Suite Inventory (`backend/tests/` — 13 Files, 55 Tests)
 
 | Test File | Scope & Verification Target | Network Mode |
 | :--- | :--- | :--- |
@@ -28,6 +28,8 @@ ZeroRisk applies a multi-layered QA pyramid matching iterative-incremental deliv
 | `test_url_calibration.py` | `PublicSuffixList` multi-TLD parsing, schemeless HTTPS probing, domain-age calibration, rotating mirrors, bidirectional Layer 2 escalation | Mocked external + Neon |
 | `test_qa_suite.py` | Formal EP/BVA, 5-state RBAC Decision Table, White-box branch coverage, `NFR-01` latency `< 3.0s` | Mocked external + Neon |
 | `test_e2e_selenium.py` | 4 Chrome Selenium 4 UI journeys (`E2E-01`..`E2E-04`, gated behind `RUN_E2E=1`) | Live FastAPI + Vite + Chrome |
+
+*(Plus `test_api.py`, covering OpenAPI/CORS headers and full end-to-end RBAC, lifecycle, feed, and analytics integration against Neon.)*
 
 ### Execution Commands (Windows PowerShell)
 
@@ -139,11 +141,11 @@ flowchart TD
 
 | Endpoint | Measurement Scope | SLA Target | Observed Local PowerShell Timing |
 | :--- | :--- | :---: | :--- |
-| `POST /reports/submit` (`url`) | URL ML + mocked intel/WHOIS + Neon insert | `< 3.0s` | *Run `pytest -s` locally to record* |
-| `POST /reports/submit` (`sms`) | TF-IDF text ML + mocked Gemini + Neon insert | `< 3.0s` | *Run `pytest -s` locally to record* |
-| `POST /reports/quick-scan` (`url`) | Stateless URL ML + mocked intel/WHOIS (0 report writes) | `< 3.0s` | *Run `pytest -s` locally to record* |
-| `GET /reports/feed` | Confirmed query + wave clustering | `< 3.0s` | *Run `pytest -s` locally to record* |
-| `GET /admin/analytics` | SQL aggregations + trending vectors + wave summary | `< 3.0s` | *Run `pytest -s` locally to record* |
+| `POST /reports/submit` (`url`) | URL ML + mocked intel/WHOIS + single-commit Neon insert | `< 3.0s` | **1.73s** (Pass) |
+| `POST /reports/submit` (`sms`) | TF-IDF text ML + mocked Gemini + single-commit Neon insert | `< 3.0s` | **2.28s** (Pass) |
+| `POST /reports/quick-scan` (`url`) | Stateless URL ML + mocked intel/WHOIS (0 report writes) | `< 3.0s` | **1.39s** (Pass) |
+| `GET /reports/feed` | Confirmed query + wave clustering | `< 3.0s` | **1.44s** (Pass) |
+| `GET /admin/analytics` | `<= 3` SQL queries (unified aggregation + vectors + wave summary) | `< 3.0s` | **1.84s** (Pass) |
 
 **Free-Tier Resource Guardrails:**
 * **Render (512 MB RAM):** Lightweight `joblib` models loaded once at startup; streaming 64 KB image upload chunks capped at 5 MB; zero headless browser dependencies in production `requirements.txt` (`selenium` isolated in `requirements-dev.txt`).

@@ -37,21 +37,34 @@ Repository: [https://github.com/chaitanya-9889/zerorisk](https://github.com/chai
 ## Quick Local Run (Windows PowerShell)
 
 ```powershell
-# 1. Backend (FastAPI — runs cleanly from repo root via --app-dir backend)
+# 1. Backend (FastAPI — either from repo root or inside backend/)
 .\backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload
+# Alternative:
+# cd backend
+# .venv\Scripts\Activate.ps1
+# uvicorn app.main:app --reload
 
 # 2. Frontend (Vite Dev Server on http://localhost:5173)
 npm --prefix frontend run dev
 
-# 3. Chrome MV3 Extension
-# Open chrome://extensions -> Enable Developer Mode -> Load unpacked -> select ./extension
+# 3. Offline QA & Integration Tests (creates and cleans up isolated test rows)
+backend\.venv\Scripts\python.exe -m pytest backend\tests -v
 
-# 4. Offline QA & Integration Tests (creates and cleans up isolated test rows)
-.\backend\.venv\Scripts\python.exe -m pytest backend\tests -v
-
-# 5. Optional Selenium 4 E2E Suite (with FastAPI :8000 and Vite :5173 running)
-$env:RUN_E2E="1"; .\backend\.venv\Scripts\python.exe -m pytest backend\tests\test_e2e_selenium.py -v
+# 4. Optional Selenium 4 E2E Suite (with FastAPI :8000 and Vite :5173 running)
+$env:RUN_E2E="1"
+backend\.venv\Scripts\python.exe -m pytest backend\tests\test_e2e_selenium.py -v
 ```
+
+---
+
+## Chrome Manifest V3 Extension
+
+Load `./extension` via `chrome://extensions` → **Developer mode** → **Load unpacked** (zero build step, zero local ML). See [extension/README.md](extension/README.md) for setup details.
+
+- **Scan Active Tab:** Stateless `POST /reports/quick-scan` combined with the read-only **Live DOM Security Audit**.
+- **Right-Click "Scan with ZeroRisk" Shield:** Inspect hyperlinks or highlighted messages on WhatsApp Web / Gmail inside a Shadow DOM overlay (`background.js`, `content_overlay.js`).
+- **Visual Brand Check (Gemini Vision):** On-demand `chrome.tabs.captureVisibleTab` capture submitted to `POST /reports/submit-image` to detect visual brand spoofing.
+- **One-Click Threat Reporting:** Persists confirmed user-reported threats via `POST /reports/submit` for Analyst Review Queue triage.
 
 ---
 

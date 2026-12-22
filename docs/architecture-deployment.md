@@ -155,7 +155,7 @@ flowchart LR
 flowchart TB
     subgraph ClientTier["End-User Browser"]
         BROWSER["User / Analyst / Admin Browser"]
-        CHROME_EXT["Chrome MV3 Extension (Load Unpacked, DOM Audit, Visual Check)"]
+        CHROME_EXT["Chrome MV3 Extension (DOM Audit & captureVisibleTab Visual Check)"]
     end
 
     subgraph EdgeTier["Vercel Hobby CDN ($0)"]
@@ -179,7 +179,7 @@ flowchart TB
     subgraph ExternalTier["External Free-Tier APIs & Threat Feeds"]
         GEMINI["Google Gemini Free API (6s Text / 10s Vision Timeout)"]
         WHOIS_SRV["Public WHOIS Servers (3s Timeout + 7-Day Neon Cache)"]
-        FEEDS["OpenPhish & Phishunt Feeds (6h In-Memory TTL, 2.5s Timeout)"]
+        FEEDS["openphish.com & phishunt.io Feeds (6h In-Memory TTL, 2.5s Timeout)"]
         CRT_SH["crt.sh CT Logs (24h LRU Cache, 2.5s Timeout, Gated Fallback)"]
         TARGETS["Destination URLs (HEAD-Only, Max 5 Hops, Private-IP SSRF Block)"]
     end
