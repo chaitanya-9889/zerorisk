@@ -25,6 +25,39 @@ Repository: [https://github.com/chaitanya-9889/zerorisk](https://github.com/chai
 
 ---
 
+## Security & Privacy Hardening
+
+- **Prompt-Injection Defense & Monotonic Layer 2 Scoring:** Wraps all untrusted text/URL/QR/context inputs in `<untrusted_input>...</untrusted_input>` delimiters, applies a deterministic `+25` `hidden_prompt_injection` penalty on override directives, and enforces strict monotonic scoring (`max(layer1_score, gemini_score)` — Gemini can raise risk but never downgrade Layer 1 on its own).
+- **Privacy, PII Masking & EXIF Stripping:** Deterministically masks OTPs, phones, bank accounts, UPI VPAs, emails, PAN, and Aadhaar (`pii_masker.py`) before Gemini, Neon storage, and the defanged public `/feed` (preserving wave clustering via non-reversible SHA-256 `pii_upi_hash` / `pii_contact_hash` prefixes). Strips EXIF/GPS metadata server-side via Pillow re-encoding and provides an HTML5 `<canvas>` **Redact PII** blackout tool on Image/QR uploads before bytes leave the browser.
+- **Abuse Prevention & Anti-Wave Poisoning:** Locks `POST /auth/register` to `User` (`403` on self-assigned `Analyst`/`Admin`), adds Admin-only `PATCH /admin/users/{user_id}/role`, enforces isolated sliding-window rate limits (`10/60s` per IP on login & register, `20/60s` per user on scans), validates PNG/JPEG/WEBP magic bytes + `16 MP` decompression-bomb cap, and deduplicates wave counts by unique `user_id`.
+- **Fail-Closed Verification UX:** Tracks `verification_status` (`complete` | `partial` | `degraded`) and exact `failed_checks` (`whois`, `threat_feeds`, `crt_sh`, `gemini`, `url_intel`) so low scores with incomplete checks render an amber **Incomplete Check** warning in both the web portal and Chrome extension instead of green **Low Risk**.
+- **IP-Pinned SSRF Guard & HTML/JS Redirect Unwrapper:** Resolves DNS once per hop, blocks private/loopback/IPv4-mapped (`::ffff:127.0.0.1`)/CGNAT (`100.64.0.0/10`) IPs, pins `httpx` to the validated IP with `Host` + TLS `sni_hostname`, falls back from `HEAD` (`400/403/405/501` or `200 text/html`) to a `<= 32 KB` streaming `GET`, and unwraps `<meta http-equiv="refresh">` and JS redirects.
+- **Extension & Web Portal Hardening:** Restricts CORS to exact `ALLOWED_EXTENSION_IDS` (no wildcard `chrome-extension://*` regex), stores JWTs strictly in `chrome.storage.session` (`TRUSTED_CONTEXTS`), defaults JWT expiry to `12 h`, and serves CSP + `nosniff` + `DENY` framing headers via [frontend/vercel.json](frontend/vercel.json).
+
+---
+
+## Leak-Free ML Accuracy & Latency Summary
+
+Measured from [ml/eval_results.json](ml/eval_results.json) (see [docs/testing-qa.md](docs/testing-qa.md) for 95% Wilson CIs, URL-shape bias diagnostics, and the `50.1%` CSV template-leak audit):
+
+| Benchmark | Samples | Precision | Recall | F1 | FPR | ROC-AUC |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PhiUSIIL URL (3-way domain-grouped, `thr=50` / `val_opt=45`)** | `5,713` | `0.9781` / `0.9688` | `0.8842` / `0.8879` | `0.9288` / `0.9266` | `0.0181` / `0.0261` | `0.9771` |
+| **Temporal Live vs. Benign — Stage A (Layer 1 ML only)** | `189` | `1.0000` | `0.7317` | `0.8451` | `0.0000` | `0.9731` |
+| **Temporal — Stage B (Layer 1 + offline spoofing)** | `189` | `1.0000` | `0.8049` | `0.8919` | `0.0000` | `0.9780` |
+| **Temporal — Stage C (Feeds OFF, live intel + WHOIS/`crt.sh`)** | `189` | `1.0000` | `0.7927` | `0.8844` | `0.0000` | `0.9399` |
+| **Temporal — Stage D (Feeds OFF + Gemini, `N=40` sample)** | `40` | `1.0000` | `0.9500` | `0.9744` | `0.0000` | `0.9775` |
+| **Temporal — Stage E (Feeds ON — source-overlap caveat\*)** | `189` | `1.0000` | `1.0000` | `1.0000` | `0.0000` | `1.0000` |
+| **SMS/Email CSV (Template-grouped, `0` shared templates)** | `4,366` | `1.0000` | `0.8359` | `0.9106` | `0.0000` | `1.0000` |
+| **Indian + Hinglish Holdout (`120` benign / `120` scam)** | `240` | `0.9917` | `1.0000` | `0.9959` | `0.0083` | `1.0000` |
+
+\* *Temporal phishing URLs originate from OpenPhish/Phishunt; **Stages C & D (Feeds OFF)** reflect true zero-overlap generalization.*
+
+- **Model-Only Inference Latency (ms):** URL XGBoost `0.66 ms` p50 (`1.51 ms` p95); `predict_url` + SHAP `7.88 ms` p50 (`10.56 ms` p95); Stage B `9.11 ms` p50 (`13.17 ms` p95); `predict_text` `3.78–6.99 ms` p50 (`7.15–9.37 ms` p95).
+- **Warm End-to-End FastAPI Latency (`NFR-01`):** `1.39s–2.28s` across `/submit`, `/quick-scan`, `/feed`, and `/admin/analytics` with Neon PostgreSQL (all `< 3.0s` SLA).
+
+---
+
 ## Core Platform Capabilities
 
 - **Frontend (`frontend/`):** React, Vite, Tailwind CSS (`@tailwindcss/vite`), React Router, Axios, Lucide React, and Recharts.
@@ -83,4 +116,4 @@ Load `./extension` via `chrome://extensions` → **Developer mode** → **Load u
    - [frontend/vercel.json](frontend/vercel.json) configures SPA rewrites (`/(.*) -> /index.html`) for client-side routes (`/scan`, `/my-reports`, `/feed`, `/analyst`, `/admin`).
    - Set `VITE_API_BASE_URL` in Vercel environment variables to your live Render service URL (`https://zerorisk-api.onrender.com`, trailing slashes stripped automatically in [frontend/src/api/client.js](frontend/src/api/client.js)).
 4. **Chrome Manifest V3 Extension:**
-   - Open extension popup **⚙ Server Settings**, point **FastAPI Backend URL** and **Web Portal URL** to your Render and Vercel URLs, and save (`chrome-extension://*` origins are permitted via CORS regex).
+   - Open extension popup **⚙ Server Settings**, point **FastAPI Backend URL** and **Web Portal URL** to your Render and Vercel URLs, and save (add your unpacked extension ID to `ALLOWED_EXTENSION_IDS` in backend env vars so CORS preflights succeed).

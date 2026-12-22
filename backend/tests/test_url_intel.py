@@ -229,7 +229,13 @@ def test_zero_false_positives_on_official_and_benign_domains() -> None:
         "https://www.google.com",
         "https://accounts.google.com/signin",
         "https://github.com/login",
+        "https://docs.gitlab.com/ee/user/",
         "https://www.hdfcbank.com/personal/pay",
+        "https://www.hdfc.bank.in/ways-to-bank/digital-banking/online-banking",
+        "https://www.icici.bank.in/personal-banking/ways-to-bank/net-banking",
+        "https://www.axis.bank.in/bank-smart/internet-banking?tab=overview&lang=en",
+        "https://sbi.bank.in/missing.html",
+        "https://yonoretail.sbi.bank.in/registration/welcome",
         "https://retail.onlinesbi.sbi/",
         "https://sbi.co.in/",
         "https://www.amazon.in/gp/cart",
@@ -245,6 +251,11 @@ def test_zero_false_positives_on_official_and_benign_domains() -> None:
         assert insp.has_punycode is False, f"Unexpected punycode on {url}"
         assert insp.has_mixed_script is False, f"Unexpected mixed script on {url}"
         assert insp.lookalike_brands == [], f"False positive on {url}: {insp.lookalike_brands}"
+
+    # Non-official lookalike under .bank.in must still be caught.
+    spoof_bank_in = inspect_domain_spoofing("https://sbi-kyc-fake.bank.in/login")
+    assert spoof_bank_in.registered_root == "sbi-kyc-fake.bank.in"
+    assert "sbi" in spoof_bank_in.lookalike_brands
 
 
 def test_submit_url_persists_intel_and_reconstructs_on_get(monkeypatch: pytest.MonkeyPatch) -> None:

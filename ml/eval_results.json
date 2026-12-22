@@ -1,0 +1,920 @@
+{
+  "generated_at": "2026-12-22T13:16:27.557047+00:00",
+  "url_shape_diagnostic": {
+    "phiusiil_legit": {
+      "count": 20000,
+      "root_only_pct": 100.0,
+      "has_query_pct": 0.0,
+      "median_url_len": 27.0
+    },
+    "phiusiil_phishing": {
+      "count": 20000,
+      "root_only_pct": 71.2,
+      "has_query_pct": 6.1,
+      "median_url_len": 34.0
+    },
+    "eval_benign_urls": {
+      "count": 107,
+      "root_only_pct": 2.8,
+      "has_query_pct": 57.0,
+      "median_url_len": 52.0
+    },
+    "temporal_live_phishing": {
+      "count": 82,
+      "root_only_pct": 82.9,
+      "has_query_pct": 3.7,
+      "median_url_len": 35.0
+    }
+  },
+  "csv_template_leak_audit": {
+    "raw_rows": 30010,
+    "exact_duplicates": 824,
+    "unique_exact_rows": 29186,
+    "unique_templates": 15004,
+    "near_duplicate_template_rows": 14182,
+    "random_split_test_template_leak_pct": 50.1,
+    "note": "Near-100% CSV accuracy on public SMS/email datasets often reflects shared phrasing templates and corpus artifacts rather than real-world adversarial difficulty."
+  },
+  "benchmarks": {
+    "url_domain_grouped_phiusiil": {
+      "samples": 5713,
+      "threshold": 50.0,
+      "precision": 0.9781,
+      "precision_ci95": {
+        "low": 0.9716,
+        "high": 0.9832
+      },
+      "recall": 0.8842,
+      "recall_ci95": {
+        "low": 0.8717,
+        "high": 0.8957
+      },
+      "f1": 0.9288,
+      "false_positive_rate": 0.0181,
+      "fpr_ci95": {
+        "low": 0.0139,
+        "high": 0.0235
+      },
+      "roc_auc": 0.9771,
+      "confusion_matrix": {
+        "tn": 2929,
+        "fp": 54,
+        "fn": 316,
+        "tp": 2414
+      },
+      "false_positives": [
+        {
+          "item": "https://www.bolacha-de-chopp-sp.com.br",
+          "score": 80.89
+        },
+        {
+          "item": "https://www.55communityguide.com",
+          "score": 67.27
+        },
+        {
+          "item": "https://www.weboldal-webaruhaz-keszites-budapest.com",
+          "score": 96.57
+        },
+        {
+          "item": "https://www.resort-naturista-grottamiranda.com",
+          "score": 88.39
+        },
+        {
+          "item": "https://www.element79vineyards.com",
+          "score": 73.6
+        },
+        {
+          "item": "https://www.ancient-stadium-plovdiv.eu",
+          "score": 78.64
+        },
+        {
+          "item": "https://www.auditor.leg.state.mn.us",
+          "score": 72.39
+        },
+        {
+          "item": "https://www.supportivehands.net",
+          "score": 52.09
+        },
+        {
+          "item": "https://www.journalofaccountancy.com",
+          "score": 69.5
+        },
+        {
+          "item": "https://www.law770.com",
+          "score": 50.18
+        }
+      ],
+      "false_negatives": [
+        {
+          "item": "https://roblox.com.lr/users/97561498/profile",
+          "score": 7.3
+        },
+        {
+          "item": "https://pxlme.me/zx4tbuve",
+          "score": 23.71
+        },
+        {
+          "item": "https://ount.groupe-espace.com/jp",
+          "score": 23.49
+        },
+        {
+          "item": "https://netwebhouse.com/e-file.html",
+          "score": 7.1
+        },
+        {
+          "item": "https://nouraalmadani.com/wisc/",
+          "score": 8.97
+        },
+        {
+          "item": "https://jhjeong.cloud/wordpress/wp-includes/pomo/xt/content/content.php",
+          "score": 14.71
+        },
+        {
+          "item": "https://dahnimusic.com/45fv/400/3467.html",
+          "score": 6.25
+        },
+        {
+          "item": "https://masimuddin.com/",
+          "score": 7.73
+        },
+        {
+          "item": "https://organisasi.bulungan.go.id/public/yrikvokv5sa5gfkr4ssmxfixzbjueq3f",
+          "score": 10.43
+        },
+        {
+          "item": "https://guminwx.com/ibg/client/ispc.php",
+          "score": 9.2
+        }
+      ],
+      "status": "ok",
+      "train_samples": 28244,
+      "val_samples": 6043,
+      "train_unique_domains": 24178,
+      "val_unique_domains": 5181,
+      "test_unique_domains": 5182,
+      "overlaps": {
+        "train_val": 0,
+        "train_test": 0,
+        "val_test": 0
+      },
+      "shared_domains_between_train_and_test": 0,
+      "val_optimal_threshold": 45,
+      "val_threshold_sweep": {
+        "fpr_cap_met": true,
+        "max_fpr": 0.05,
+        "chosen": {
+          "threshold": 45,
+          "precision": 0.9673,
+          "recall": 0.8551,
+          "f1": 0.9077,
+          "fpr": 0.0287
+        },
+        "sweep": [
+          {
+            "threshold": 25,
+            "precision": 0.9315,
+            "recall": 0.8723,
+            "f1": 0.9009,
+            "fpr": 0.0636
+          },
+          {
+            "threshold": 30,
+            "precision": 0.9425,
+            "recall": 0.866,
+            "f1": 0.9026,
+            "fpr": 0.0524
+          },
+          {
+            "threshold": 35,
+            "precision": 0.9526,
+            "recall": 0.8614,
+            "f1": 0.9047,
+            "fpr": 0.0425
+          },
+          {
+            "threshold": 40,
+            "precision": 0.9623,
+            "recall": 0.8577,
+            "f1": 0.907,
+            "fpr": 0.0333
+          },
+          {
+            "threshold": 45,
+            "precision": 0.9673,
+            "recall": 0.8551,
+            "f1": 0.9077,
+            "fpr": 0.0287
+          },
+          {
+            "threshold": 50,
+            "precision": 0.973,
+            "recall": 0.8381,
+            "f1": 0.9005,
+            "fpr": 0.0231
+          },
+          {
+            "threshold": 55,
+            "precision": 0.9773,
+            "recall": 0.8291,
+            "f1": 0.8971,
+            "fpr": 0.0191
+          },
+          {
+            "threshold": 60,
+            "precision": 0.9818,
+            "recall": 0.8228,
+            "f1": 0.8953,
+            "fpr": 0.0152
+          },
+          {
+            "threshold": 65,
+            "precision": 0.9871,
+            "recall": 0.8172,
+            "f1": 0.8941,
+            "fpr": 0.0105
+          },
+          {
+            "threshold": 70,
+            "precision": 0.9907,
+            "recall": 0.8115,
+            "f1": 0.8922,
+            "fpr": 0.0076
+          },
+          {
+            "threshold": 75,
+            "precision": 0.993,
+            "recall": 0.8052,
+            "f1": 0.8893,
+            "fpr": 0.0056
+          }
+        ]
+      },
+      "at_val_optimal_threshold": {
+        "threshold": 45.0,
+        "precision": 0.9688,
+        "precision_ci95": {
+          "low": 0.9613,
+          "high": 0.9749
+        },
+        "recall": 0.8879,
+        "recall_ci95": {
+          "low": 0.8755,
+          "high": 0.8992
+        },
+        "f1": 0.9266,
+        "false_positive_rate": 0.0261,
+        "fpr_ci95": {
+          "low": 0.021,
+          "high": 0.0325
+        },
+        "confusion_matrix": {
+          "tn": 2905,
+          "fp": 78,
+          "fn": 306,
+          "tp": 2424
+        }
+      },
+      "p50_latency_ms": 0.572,
+      "p95_latency_ms": 0.835,
+      "saved_url_model_kb": 49.2
+    },
+    "url_temporal_live_vs_benign": {
+      "samples": 189,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.9398,
+        "high": 1.0
+      },
+      "recall": 0.7317,
+      "recall_ci95": {
+        "low": 0.627,
+        "high": 0.8156
+      },
+      "f1": 0.8451,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.0347
+      },
+      "roc_auc": 0.9731,
+      "confusion_matrix": {
+        "tn": 107,
+        "fp": 0,
+        "fn": 22,
+        "tp": 60
+      },
+      "false_positives": [],
+      "false_negatives": [
+        {
+          "item": "https://chatgpt-vwas-us.com",
+          "score": 38.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://m--whatsapp.com",
+          "score": 26.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://appleid-icloudmac.com",
+          "score": 22.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://bradesconvitecenturion.com",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://wapstatic--whatsapp.com",
+          "score": 34.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://lmomimro.barclaysea.com",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://info.kimiey-horn.com/b4638c9dccaab",
+          "score": 21.0,
+          "category": "openphish"
+        },
+        {
+          "item": "https://twitterkk.com",
+          "score": 11.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://whatsapp.waplusapks.net",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://google-contacts.email",
+          "score": 22.0,
+          "category": "phishunt"
+        }
+      ],
+      "status": "ok",
+      "phishing_samples": 82,
+      "benign_samples": 107,
+      "excluded_live_phishing_in_train": 0,
+      "excluded_benign_in_train": 8,
+      "shared_domains_between_train_and_test": 0,
+      "latency_unit": "ms",
+      "p50_latency_ms": 5.287,
+      "p95_latency_ms": 6.675,
+      "threshold_30": {
+        "threshold": 30.0,
+        "precision": 1.0,
+        "recall": 0.7683,
+        "f1": 0.869,
+        "false_positive_rate": 0.0,
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 19,
+          "tp": 63
+        }
+      },
+      "at_val_optimal_threshold": {
+        "threshold": 45.0,
+        "precision": 1.0,
+        "precision_ci95": {
+          "low": 0.9398,
+          "high": 1.0
+        },
+        "recall": 0.7317,
+        "recall_ci95": {
+          "low": 0.627,
+          "high": 0.8156
+        },
+        "f1": 0.8451,
+        "false_positive_rate": 0.0,
+        "fpr_ci95": {
+          "low": 0.0,
+          "high": 0.0347
+        },
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 22,
+          "tp": 60
+        }
+      },
+      "layer": "Layer 1 ML only (model-only)"
+    },
+    "url_temporal_offline_l1_plus_spoof": {
+      "samples": 189,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.945,
+        "high": 1.0
+      },
+      "recall": 0.8049,
+      "recall_ci95": {
+        "low": 0.7063,
+        "high": 0.8762
+      },
+      "f1": 0.8919,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.0347
+      },
+      "roc_auc": 0.978,
+      "confusion_matrix": {
+        "tn": 107,
+        "fp": 0,
+        "fn": 16,
+        "tp": 66
+      },
+      "false_positives": [],
+      "false_negatives": [
+        {
+          "item": "https://chatgpt-vwas-us.com",
+          "score": 38.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://m--whatsapp.com",
+          "score": 26.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://bradesconvitecenturion.com",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://wapstatic--whatsapp.com",
+          "score": 34.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://lmomimro.barclaysea.com",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://info.kimiey-horn.com/b4638c9dccaab",
+          "score": 21.0,
+          "category": "openphish"
+        },
+        {
+          "item": "https://twitterkk.com",
+          "score": 11.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://whatsapp.waplusapks.net",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://steuerquimica.cl",
+          "score": 7.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://adobegivesthanks.com",
+          "score": 9.0,
+          "category": "phishunt"
+        }
+      ],
+      "status": "ok",
+      "phishing_samples": 82,
+      "benign_samples": 107,
+      "excluded_live_phishing_in_train": 0,
+      "excluded_benign_in_train": 8,
+      "shared_domains_between_train_and_test": 0,
+      "latency_unit": "ms",
+      "p50_latency_ms": 6.126,
+      "p95_latency_ms": 9.011,
+      "threshold_30": {
+        "threshold": 30.0,
+        "precision": 1.0,
+        "recall": 0.8415,
+        "f1": 0.9139,
+        "false_positive_rate": 0.0,
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 13,
+          "tp": 69
+        }
+      },
+      "at_val_optimal_threshold": {
+        "threshold": 45.0,
+        "precision": 1.0,
+        "precision_ci95": {
+          "low": 0.945,
+          "high": 1.0
+        },
+        "recall": 0.8049,
+        "recall_ci95": {
+          "low": 0.7063,
+          "high": 0.8762
+        },
+        "f1": 0.8919,
+        "false_positive_rate": 0.0,
+        "fpr_ci95": {
+          "low": 0.0,
+          "high": 0.0347
+        },
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 16,
+          "tp": 66
+        }
+      },
+      "layer": "Layer 1 ML + offline spoofing"
+    },
+    "url_temporal_stage_c_feeds_off": {
+      "samples": 189,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.9442,
+        "high": 1.0
+      },
+      "recall": 0.7927,
+      "recall_ci95": {
+        "low": 0.6928,
+        "high": 0.8663
+      },
+      "f1": 0.8844,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.0347
+      },
+      "roc_auc": 0.9399,
+      "confusion_matrix": {
+        "tn": 107,
+        "fp": 0,
+        "fn": 17,
+        "tp": 65
+      },
+      "false_positives": [],
+      "false_negatives": [
+        {
+          "item": "https://chatgpt-vwas-us.com",
+          "score": 23.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://m--whatsapp.com",
+          "score": 0.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://bradesconvitecenturion.com",
+          "score": 0.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://wapstatic--whatsapp.com",
+          "score": 34.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://lmomimro.barclaysea.com",
+          "score": 12.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://info.kimiey-horn.com/b4638c9dccaab",
+          "score": 21.0,
+          "category": "openphish"
+        },
+        {
+          "item": "https://twitterkk.com",
+          "score": 0.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://whatsapp.waplusapks.net",
+          "score": 0.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://vinted-order453.com",
+          "score": 39.0,
+          "category": "phishunt"
+        },
+        {
+          "item": "https://steuerquimica.cl",
+          "score": 7.0,
+          "category": "phishunt"
+        }
+      ],
+      "status": "ok",
+      "phishing_samples": 82,
+      "benign_samples": 107,
+      "excluded_live_phishing_in_train": 0,
+      "excluded_benign_in_train": 8,
+      "shared_domains_between_train_and_test": 0,
+      "latency_unit": "s",
+      "p50_latency_s": 3.32,
+      "p95_latency_s": 6.297,
+      "threshold_30": {
+        "threshold": 30.0,
+        "precision": 0.9718,
+        "recall": 0.8415,
+        "f1": 0.902,
+        "false_positive_rate": 0.0187,
+        "confusion_matrix": {
+          "tn": 105,
+          "fp": 2,
+          "fn": 13,
+          "tp": 69
+        }
+      },
+      "at_val_optimal_threshold": {
+        "threshold": 45.0,
+        "precision": 1.0,
+        "precision_ci95": {
+          "low": 0.9442,
+          "high": 1.0
+        },
+        "recall": 0.7927,
+        "recall_ci95": {
+          "low": 0.6928,
+          "high": 0.8663
+        },
+        "f1": 0.8844,
+        "false_positive_rate": 0.0,
+        "fpr_ci95": {
+          "low": 0.0,
+          "high": 0.0347
+        },
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 17,
+          "tp": 65
+        }
+      },
+      "layer": "Layer 1 + Live URL Intel + WHOIS/crt.sh (Threat Feeds OFF)"
+    },
+    "url_temporal_stage_d_feeds_off_plus_gemini": {
+      "samples": 40,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.8318,
+        "high": 1.0
+      },
+      "recall": 0.95,
+      "recall_ci95": {
+        "low": 0.7639,
+        "high": 0.9911
+      },
+      "f1": 0.9744,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.1611
+      },
+      "roc_auc": 0.9775,
+      "confusion_matrix": {
+        "tn": 20,
+        "fp": 0,
+        "fn": 1,
+        "tp": 19
+      },
+      "false_positives": [],
+      "false_negatives": [
+        {
+          "item": "https://m--whatsapp.com",
+          "score": 5.0,
+          "category": "phishunt"
+        }
+      ],
+      "status": "ok",
+      "layer": "Stage C (Feeds OFF) + Gemini Layer 2 (Stratified Sample)",
+      "gemini_sample_size": 40,
+      "gemini_calls_made": 0,
+      "gemini_cache_hits": 40,
+      "latency_unit": "s",
+      "p50_latency_s": 2.757,
+      "p95_latency_s": 8.498
+    },
+    "url_temporal_stage_e_feeds_on_production": {
+      "samples": 189,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.9552,
+        "high": 1.0
+      },
+      "recall": 1.0,
+      "recall_ci95": {
+        "low": 0.9552,
+        "high": 1.0
+      },
+      "f1": 1.0,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.0347
+      },
+      "roc_auc": 1.0,
+      "confusion_matrix": {
+        "tn": 107,
+        "fp": 0,
+        "fn": 0,
+        "tp": 82
+      },
+      "false_positives": [],
+      "false_negatives": [],
+      "status": "ok",
+      "phishing_samples": 82,
+      "benign_samples": 107,
+      "excluded_live_phishing_in_train": 0,
+      "excluded_benign_in_train": 8,
+      "shared_domains_between_train_and_test": 0,
+      "latency_unit": "s",
+      "p50_latency_s": 3.32,
+      "p95_latency_s": 6.297,
+      "threshold_30": {
+        "threshold": 30.0,
+        "precision": 0.9762,
+        "recall": 1.0,
+        "f1": 0.988,
+        "false_positive_rate": 0.0187,
+        "confusion_matrix": {
+          "tn": 105,
+          "fp": 2,
+          "fn": 0,
+          "tp": 82
+        }
+      },
+      "at_val_optimal_threshold": {
+        "threshold": 45.0,
+        "precision": 1.0,
+        "precision_ci95": {
+          "low": 0.9552,
+          "high": 1.0
+        },
+        "recall": 1.0,
+        "recall_ci95": {
+          "low": 0.9552,
+          "high": 1.0
+        },
+        "f1": 1.0,
+        "false_positive_rate": 0.0,
+        "fpr_ci95": {
+          "low": 0.0,
+          "high": 0.0347
+        },
+        "confusion_matrix": {
+          "tn": 107,
+          "fp": 0,
+          "fn": 0,
+          "tp": 82
+        }
+      },
+      "layer": "Stage C + Live OpenPhish/Phishunt Feeds ON",
+      "source_overlap_warning": "Temporal phishing URLs originate from OpenPhish/Phishunt; treat Stages C & D (Feeds OFF) as the true zero-overlap generalization numbers."
+    },
+    "text_template_grouped_csv": {
+      "samples": 4366,
+      "threshold": 50.0,
+      "precision": 1.0,
+      "precision_ci95": {
+        "low": 0.9976,
+        "high": 1.0
+      },
+      "recall": 0.8359,
+      "recall_ci95": {
+        "low": 0.8186,
+        "high": 0.8518
+      },
+      "f1": 0.9106,
+      "false_positive_rate": 0.0,
+      "fpr_ci95": {
+        "low": 0.0,
+        "high": 0.0016
+      },
+      "roc_auc": 1.0,
+      "confusion_matrix": {
+        "tn": 2459,
+        "fp": 0,
+        "fn": 313,
+        "tp": 1594
+      },
+      "false_positives": [],
+      "false_negatives": [
+        {
+          "item": "PMO India: You are selected for \u20b9862 grant. Call 297",
+          "score": 32.11
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9533 grant. Call 485",
+          "score": 31.6
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9395 grant. Call 252",
+          "score": 29.35
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9865 grant. Call 739",
+          "score": 31.21
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9329 grant. Call 246",
+          "score": 28.92
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9507 grant. Call 893",
+          "score": 31.53
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9721 grant. Call 876",
+          "score": 31.46
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9542 grant. Call 799",
+          "score": 31.53
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9700 grant. Call 239",
+          "score": 31.66
+        },
+        {
+          "item": "PMO India: You are selected for \u20b9804 grant. Call 504",
+          "score": 36.95
+        }
+      ],
+      "status": "ok",
+      "train_samples": 24820,
+      "duplicates_removed_before_split": 824,
+      "near_duplicate_template_rows": 14182,
+      "random_split_test_template_leak_pct": 50.1,
+      "shared_templates_between_train_and_test": 0,
+      "latency_unit": "ms",
+      "p50_latency_ms": 3.514,
+      "p95_latency_ms": 6.779,
+      "corpus_artifact_note": "Near-100% CSV accuracy on public SMS/email datasets often reflects shared phrasing templates and corpus artifacts rather than real-world adversarial difficulty."
+    },
+    "text_india_bank_upi_otp_hinglish": {
+      "samples": 240,
+      "threshold": 50.0,
+      "precision": 0.9917,
+      "precision_ci95": {
+        "low": 0.9547,
+        "high": 0.9985
+      },
+      "recall": 1.0,
+      "recall_ci95": {
+        "low": 0.969,
+        "high": 1.0
+      },
+      "f1": 0.9959,
+      "false_positive_rate": 0.0083,
+      "fpr_ci95": {
+        "low": 0.0015,
+        "high": 0.0457
+      },
+      "roc_auc": 1.0,
+      "confusion_matrix": {
+        "tn": 119,
+        "fp": 1,
+        "fn": 0,
+        "tp": 120
+      },
+      "false_positives": [
+        {
+          "item": "Amazon.in: Your prepaid package was handed to security desk at 18:10 hrs. Rate your delivery inside the app.",
+          "score": 50.0,
+          "category": "parcel_update"
+        }
+      ],
+      "false_negatives": [],
+      "status": "ok",
+      "shared_texts_between_train_and_test": 0,
+      "latency_unit": "ms",
+      "p50_latency_ms": 6.986,
+      "p95_latency_ms": 9.238,
+      "threshold_30": {
+        "threshold": 30.0,
+        "precision": 0.9756,
+        "recall": 1.0,
+        "f1": 0.9877,
+        "false_positive_rate": 0.025,
+        "confusion_matrix": {
+          "tn": 117,
+          "fp": 3,
+          "fn": 0,
+          "tp": 120
+        }
+      }
+    }
+  }
+}

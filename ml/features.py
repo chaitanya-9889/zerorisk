@@ -21,6 +21,36 @@ PHISHING_KEYWORDS: tuple[str, ...] = (
     "update",
     "kyc",
     "upi",
+    "signin",
+    "account",
+    "confirm",
+    "wallet",
+    "support",
+    "billing",
+)
+
+# Standalone domain words that are benign on a clean root domain (no subdomain, hyphen, or bad host/TLD).
+PASSIVE_ROOT_KEYWORDS: frozenset[str] = frozenset({"bank", "pay"})
+
+# Commonly abused multi-tenant/free subdomain hosting platforms (generic infrastructure feature).
+ABUSED_FREE_HOST_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "vercel.app",
+        "blogspot.com",
+        "eu.org",
+        "pages.dev",
+        "netlify.app",
+        "web.app",
+        "firebaseapp.com",
+        "workers.dev",
+        "wixsite.com",
+        "weebly.com",
+        "duckdns.org",
+        "github.io",
+        "onrender.com",
+        "000webhostapp.com",
+        "surge.sh",
+    }
 )
 
 FALLBACK_MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
@@ -33,6 +63,7 @@ FALLBACK_MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
         "org.in",
         "net.in",
         "nic.in",
+        "bank.in",
         "ac.uk",
         "co.uk",
         "org.uk",
@@ -105,6 +136,7 @@ URL_FEATURE_NAMES: tuple[str, ...] = (
     "is_ip_host",
     "is_https",
     "is_suspicious_tld",
+    "is_abused_free_host",
     "digit_ratio",
     "phishing_keyword_count",
 )
@@ -197,6 +229,11 @@ def extract_registered_root(hostname_or_url: str) -> str:
     return tail_two
 
 
+def extract_registrable_domain(url: str) -> str:
+    """Return normalized lowercase registrable root domain (stripping www.) for leak-free grouping."""
+    return extract_registered_root(url)
+
+
 def _compute_subdomain_count(hostname: str, registered_root: str, is_ip: bool) -> int:
     if is_ip or not hostname:
         return 0
@@ -261,34 +298,54 @@ def extract_url_signals(url: str) -> ParsedUrlSignals:
     lowered_url = raw_url.lower()
 
     is_ip = _is_ip_address(hostname)
+    host_clean = hostname[4:] if hostname.startswith("www.") else hostname
     host_labels = [part for part in hostname.split(".") if part]
     tld = host_labels[-1] if (host_labels and not is_ip) else ""
     public_suffix = extract_public_suffix(hostname) if not is_ip else ""
     registered_root = extract_registered_root(hostname)
     subdomain_count = _compute_subdomain_count(hostname, registered_root, is_ip)
 
-    digit_count = sum(ch.isdigit() for ch in raw_url)
-    digit_ratio = round(digit_count / max(len(raw_url), 1), 6)
+    # Compute lexical risk ratios strictly on hostname to avoid penalizing benign SEO path slugs.
+    host_hyphen_count = host_clean.count("-")
+    host_digit_count = sum(ch.isdigit() for ch in host_clean)
+    digit_ratio = round(host_digit_count / max(len(host_clean), 1), 6)
 
     matched_keywords = tuple(kw for kw in PHISHING_KEYWORDS if kw in lowered_url)
-    hostname_keywords = tuple(kw for kw in PHISHING_KEYWORDS if kw in hostname)
+    hostname_keywords = tuple(kw for kw in PHISHING_KEYWORDS if kw in host_clean)
     is_suspicious_tld = int(
         (bool(tld) and tld in SUSPICIOUS_TLDS)
         or (bool(public_suffix) and public_suffix in SUSPICIOUS_TLDS)
     )
+    is_abused_free_host = int(
+        not is_ip
+        and any(host_clean == suffix or host_clean.endswith(f".{suffix}") for suffix in ABUSED_FREE_HOST_SUFFIXES)
+    )
+
+    # Do not penalize a single benign root word (e.g. 'bank') on a clean root domain with 0 subdomains/hyphens.
+    effective_host_keywords = hostname_keywords
+    if (
+        len(hostname_keywords) == 1
+        and hostname_keywords[0] in PASSIVE_ROOT_KEYWORDS
+        and subdomain_count == 0
+        and host_hyphen_count == 0
+        and not is_suspicious_tld
+        and not is_abused_free_host
+    ):
+        effective_host_keywords = ()
 
     features: dict[str, float] = {
         "url_length": float(len(raw_url)),
         "hostname_length": float(len(hostname)),
         "dot_count": float(raw_url.count(".")),
         "subdomain_count": float(subdomain_count),
-        "hyphen_count": float(raw_url.count("-")),
+        "hyphen_count": float(host_hyphen_count),
         "has_at_symbol": float(int("@" in raw_url)),
         "is_ip_host": float(int(is_ip)),
         "is_https": float(int(scheme == "https")),
         "is_suspicious_tld": float(is_suspicious_tld),
+        "is_abused_free_host": float(is_abused_free_host),
         "digit_ratio": float(digit_ratio),
-        "phishing_keyword_count": float(len(matched_keywords)),
+        "phishing_keyword_count": float(len(effective_host_keywords)),
     }
     return ParsedUrlSignals(
         features=features,
@@ -297,7 +354,7 @@ def extract_url_signals(url: str) -> ParsedUrlSignals:
         hostname=hostname,
         registered_root=registered_root,
         public_suffix=public_suffix,
-        hostname_keywords=hostname_keywords,
+        hostname_keywords=effective_host_keywords,
     )
 
 
@@ -353,8 +410,8 @@ def describe_url_feature(
     if feature_name == "hyphen_count":
         display = str(int(value))
         if int(value) > 0:
-            return display, f"Contains {display} hyphen(s), frequently used in lookalike phishing domains."
-        return display, "No hyphens detected in the URL."
+            return display, f"Hostname contains {display} hyphen(s), frequently used in lookalike phishing domains."
+        return display, "No hyphens detected in the hostname."
 
     if feature_name == "has_at_symbol":
         present = bool(int(value))
@@ -386,20 +443,30 @@ def describe_url_feature(
             return display, f"Top-level domain '.{signals.tld}' is commonly abused in phishing campaigns."
         return display, "Top-level domain is not on the high-abuse TLD list."
 
+    if feature_name == "is_abused_free_host":
+        present = bool(int(value))
+        display = "True" if present else "False"
+        if present:
+            return (
+                display,
+                "Hosted on a commonly abused multi-tenant/free subdomain platform; verify domain ownership carefully.",
+            )
+        return display, "Not hosted on a commonly abused free subdomain platform."
+
     if feature_name == "digit_ratio":
         display = f"{value:.2%}"
         if risk_up and value >= 0.08:
-            return display, f"Digit density ({display}) is elevated, common in auto-generated scam URLs."
+            return display, f"Hostname digit density ({display}) is elevated, common in auto-generated scam domains."
         if risk_up and value > 0:
-            return display, f"Contains numeric characters ({display} of URL), slightly raising suspicion."
-        return display, f"Low digit density ({display}) in the URL."
+            return display, f"Hostname contains numeric characters ({display}), slightly raising suspicion."
+        return display, f"Low digit density ({display}) in the hostname."
 
     if feature_name == "phishing_keyword_count":
         count = int(value)
-        kw_list = ", ".join(signals.matched_keywords)
+        kw_list = ", ".join(signals.hostname_keywords)
         display = f"{count} ({kw_list})" if kw_list else "0"
         if count > 0:
-            return display, f"Contains high-risk phishing/scam keyword(s): {kw_list}."
-        return display, "No high-risk login, banking, KYC, or UPI lure keywords detected."
+            return display, f"Hostname contains high-risk phishing/scam keyword(s): {kw_list}."
+        return display, "No high-risk login, banking, KYC, or UPI lure keywords detected in the hostname."
 
     return str(value), f"Feature '{feature_name}' contributed {impact_score:+.3f} to risk log-odds."

@@ -18,3 +18,6 @@ frontend/dist/
 .DS_Store
 .vscode/
 .antigravity/
+
+# Local ML ablation network cache (keep eval_temporal_snapshot.json & eval_results.json tracked)
+ml/eval_ablation_cache.json

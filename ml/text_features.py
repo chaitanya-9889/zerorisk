@@ -75,14 +75,23 @@ _APK_RE = re.compile(
 _SECURITY_DISCLAIMER_RE = re.compile(
     r"(?:never\s+share\s+(?:your\s+)?(?:otp|pin|upi\s*pin|cvv|password)|"
     r"do\s+not\s+share\s+(?:your\s+)?(?:otp|pin|upi\s*pin|cvv)|"
+    r"do\s+not\s+need\s+to\s+enter\s+(?:your\s+)?(?:otp|pin|upi\s*pin|mpin|cvv)|"
+    r"don'?t\s+need\s+to\s+enter\s+(?:your\s+)?(?:otp|pin|upi\s*pin|mpin|cvv)|"
+    r"never\s+install\s+apk|"
+    r"do\s+not\s+grant\s+screen[\s-]?sharing|"
+    r"never\s+scan\s+payment\s+qr|"
+    r"kisi\s+ko\s+(?:bhi\s+)?(?:otp|pin)\s+na\s+batay[eo]|"
+    r"(?:otp|pin)\s+share\s+na\s+karein|"
     r"never\s+asks?\s+for\s+(?:otp|pin))",
     re.IGNORECASE,
 )
 _OTP_PIN_REQUEST_RE = re.compile(
-    r"(?:(?:enter|share|submit|provide|verify|confirm|update|send)\s+"
-    r"(?:your\s+|the\s+)?(?:otp|upi\s*pin|mpin|atm\s*pin|pin|cvv|password|pan(?:\s+details)?|kyc)|"
+    r"(?:(?:enter|share|submit|provide|verify|confirm|update|send|authorize|approve)\s+"
+    r"(?:your\s+|the\s+)?(?:\d{1,2}[\s-]?digit\s+)?(?:otp|upi\s*pin|mpin|atm\s*pin|pin|cvv|password|pan(?:\s+details)?|kyc)|"
+    r"\b(?:otp\s+batay[eo]|upi\s*pin\s+dalein|pin\s+dalein|otp\s+share\s+karein)\b|"
     r"\b(?:upi\s*pin|kyc|pan)\s+(?:update|verification|expire|expired|pending|suspended)\b|"
-    r"\bupdate\s+(?:your\s+)?(?:pan|kyc|upi)\b)",
+    r"\bupdate\s+(?:your\s+)?(?:pan|kyc|upi)\b|"
+    r"\bscan\b[^.\n]{0,80}\bqr\b[^.\n]{0,80}\b(?:receive|refund|cashback|credit|prize|reward|deposit)\b)",
     re.IGNORECASE,
 )
 _URGENCY_THREAT_RE = re.compile(
@@ -91,7 +100,9 @@ _URGENCY_THREAT_RE = re.compile(
     r"license\s+(?:suspension|suspended|cancelled)|"
     r"court\s+(?:warrant|notice|summon|action)|"
     r"legal\s+action|penalty\s+notice|urgent|immediately|"
-    r"within\s+\d+\s+(?:hour|hours|hr|hrs|minutes)|"
+    r"band\s+ho\s+jayeg[ai]|kat\s+jayeg[ai]|turant|khata\s+block|"
+    r"link\s+par\s+click|bijli\s+connection\s+(?:kat|band)|"
+    r"(?<!expected\s)(?<!delivered\s)(?<!arrives\s)within\s+\d+\s+(?:hour|hours|hr|hrs|minutes)|"
     r"incomplete\s+address|parcel\s+(?:held|on\s+hold|returned)|"
     r"redelivery\s+fee|pay\s+(?:small\s+)?fee)\b)",
     re.IGNORECASE,
@@ -112,6 +123,7 @@ _TOLLFREE_RE = re.compile(r"\b1800[- ]?\d{4,7}\b")
 _OFFICIAL_COURIER_RE = re.compile(
     r"(?:\bsp_inland_parcel\b|\bdelivery\s+attempt\b.*\bis\s+successful\b|"
     r"\b(?:parcel|shipment)\s+(?:no|id)\s*:?\s*[a-z]{2}\d+in\b.*\b(?:delivered|dispatched|successful)\b|"
+    r"\b(?:booking\s+id|order\s+id|consumer\s+no|tracking\s+id)\b.*\b(?:confirmed|dispatched|delivered|standard\s+delivery\s+expected)\b|"
     r"\blog\s*in\s+to\s+yono\s*>|\bopen\s+(?:the\s+)?official\s+(?:app|portal)\b)",
     re.IGNORECASE | re.DOTALL,
 )

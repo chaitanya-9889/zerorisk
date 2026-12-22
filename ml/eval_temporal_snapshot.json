@@ -1,0 +1,338 @@
+{
+  "captured_at": "2026-12-22T12:18:54.062158+00:00",
+  "source_counts": {
+    "openphish": 300,
+    "phishunt": 768
+  },
+  "excluded_in_train_before_save": 5,
+  "urls": [
+    {
+      "url": "http://metamask-login.vercel.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://yahoo888.xyz",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://whatsappo-ten.vercel.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://adobevariesfilepreviewfromteam.s3.us-central-1.ionoscloud.com/pdfstemailnick.html",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://korvanel-biz-zarkolata-k9x4pc38.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://walmartmy.site.farmix1.org/login",
+      "source": "openphish"
+    },
+    {
+      "url": "https://microsoftjk.eu.org",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://vinted-order453.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://m--whatsapp.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://netflix6.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://dztxiitw-bgpqzvog-qojy7jqdt-uh8f0wvj5n.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://facebook-ba.blogspot.com/?m=1",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://accounts.google.com.search.er.in",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://hm0e8s-gyo1-1ud-mhe-wi1-q3k4i.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://mydhlapp.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://facebookhints.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://e3hdg903-l0s99ufk0i-06906484-5701964.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://memberoverview-elements-90a5.2122173.workers.dev/information_privacy_center/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://facebookloginpage2.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://instagram-chi.vercel.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://twitterkk.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://kavdari-zorkelo-mavlori.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://onedrive.at-us.therelayservice.com/matpwp#/main?type=onedrive&locale=en&token=klb1x-bsfowhfwldwy5w5kex8sqynzrdesvfmnxmjl0tdf7uku8us441ssdv8qxwab7r07sx8d2tcaaxbilw7jrzwi1bt5g3m5qzpqncstyknfwj-yqfe_r7n9a3fu-ucws29093snwgphbneuqsxk8mdo1puqplqq_lyyy-z2vqt0erqcmg8tcawlfl4sskggccbqduptoyfosujteijqvlgjpzlcwk0wzrnqxxdxcdnwju5qyv2u4bj3idzgs8v6qa5yn4seek0heypiiacbhbz-jsqmkneijig233aier9rnsfanl5bt7eowf4952rktiz7odbtltsmxsfazcm3ga1xvespeobe4utzckdaigmdsculmol47bkalfeo3zqnkpb9hw-0acrojr0rpyclysnuwlrdsj3cwj5fljekfatvnxgqf6t6guofe50es9j4ljrt51cmwecxfrx7gnrdtg4vqsf_loqemh0n9qs_6pgwf78nhmzq2uzw-h3syvcvq9ymx-socacp8xhredrbz2z64w4xkxwty3fqjcnrfittqfgpdtnzmyg77ykywog3xcnqzclem2_oylu4f8ynj210a8hcdlwhk_kfpo-l-rvhhjwr8rvlblvvkztoo5nswd6zvqyiyh6c14wlbgmps9-4hbixryj-niycq2ngj7cha9mbmdeuln-4mx3i54",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://ghcadnjev-er9do0t4-3131405-axhkuisp.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://www.facebooklogin123.blogspot.com/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://site.com-microsoftonline-ondrive.ca",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://spotify-ggx2.onrender.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://cek-profil-facebook-com1fgv234vdxytr6.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://qkshare.whatsappbusinesscloud.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://coinbase-redirector.web.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://www.binance-square-portal.vercel.app/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://ic1oud-id.click",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://sp29ct-ravak-biz-melun-fekti.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://ld-icloud.info",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://amazon.discoveryloft.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://fnamazon.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://b9uzmer5-6674031-idzsrqhk-968567629.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://mydpd.ptdva.cc/track-ch/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://saque-instagram.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://appweb-wetransfer-assurances.world",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://google-contacts.email",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://buscarmi-icloud.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://sp29ct-femro-biz-zulvi-kanto.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://lmomimro.barclaysea.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://app81-facebook.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://name-chatgpt.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://342380405-saqrxsfkv-510569436-vmjubjzs.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://uspsaunitedworkforce.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://whatsapp.viewclass.com/login",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://app-facebook.vercel.app",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://wapstatic--whatsapp.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://instagramlogin68.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://instagram-tip.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://metamaskeswallet.gitbook.io/us",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://playstore-google.click",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://onedrive-microsoft.1lets3.com/?rid=SVSWeZn",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://amazon-slot.live",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://chatgpt-vwas-us.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://whatsapp.waplusapks.net",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://info.kimiey-horn.com/b4638c9dccaab",
+      "source": "openphish"
+    },
+    {
+      "url": "https://adobegivesthanks.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://vekdoro-zanmelo-zumvori.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://facebookpageslinkk.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://appleid-icloudmac.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://support-wallet-ledger-live-login-cd-five.vercel.app/ledger%20form/verify.html/",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://ledger-app-o63rs1.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "http://checkpoins-1.arliekhalid81l924uad1.workers.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://prestamo-personal-enlineaa.vercel.app/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://googlemeets.live",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://amazon-slots.digital",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://icloud.map-findmy-signin.live",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://steuerquimica.cl",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://metalix.pk/wp-includes/z/pdf/AdobeEnglish/index.html",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://facebooklogin21.blogspot.com/?m=1",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://amazon-slots.buzz",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://facebook-login-page.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://adobeinthepalms.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://bradesconvitecenturion.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://instagramlogin124.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "http://facebook-benjamin.blogspot.com",
+      "source": "phishunt"
+    },
+    {
+      "url": "https://yongge-c1m.pages.dev/",
+      "source": "openphish"
+    },
+    {
+      "url": "https://en-trezor-hardware-wallets.pages.dev/&quot;/&gt;Trezor",
+      "source": "phishunt"
+    }
+  ]
+}

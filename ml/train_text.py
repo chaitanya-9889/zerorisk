@@ -179,6 +179,33 @@ def build_paired_indian_samples() -> tuple[list[str], list[int]]:
             ]
         )
 
+    # 6. Synthetic Periodic Re-KYC Reminders vs Hinglish Scam Counterparts (distinct from eval set)
+    rekyc_and_hinglish_pairs = [
+        (
+            "Reminder: Periodic Re-KYC update for account ending 3104 is due this quarter. Please visit your home branch or log in via the official banking app. No external link or OTP is required.",
+            "Aapka khata block ho jayega aaj! Turant is link par click karein aur apna OTP bataye: http://bank-rekyc-now.tk/verify",
+        ),
+        (
+            "Annual KYC update is due for your savings profile. Update documents safely at the nearest branch or inside official mobile banking. We never ask for OTP or PIN.",
+            "Bijli connection kat jayega raat 9 baje! Turant bill pay karne ke liye link par click karein: http://bijli-bill-pay.xyz",
+        ),
+        (
+            "Suraksha soochna: Kisi ko bhi apna OTP ya UPI PIN na bataye. Bank kabhi call karke PIN nahi maangta.",
+            "Cashback pane ke liye turant apna UPI PIN dalein aur link par click karein: http://upi-prize-win.top",
+        ),
+        (
+            "Routine Re-KYC reminder: Complete document verification in our official app or nearest branch within 30 days. Ignore any unofficial messages.",
+            "Aapka SIM band ho jayega 2 ghante mein! Turant KYC ke liye OTP share karein: http://sim-kyc-fast.site",
+        ),
+        (
+            "Aapka parcel order confirm ho gaya hai. Tracking details official courier app mein dekhein. Kisi unknown link par pay na karein.",
+            "Aapka bank khata band ho jayega turant! Verify karne ke liye UPI PIN dalein ya APK download karein: http://khata-fix.cfd",
+        ),
+    ]
+    for safe_msg, scam_msg in rekyc_and_hinglish_pairs:
+        safe_samples.append(safe_msg)
+        scam_samples.append(scam_msg)
+
     safe_unique = list(dict.fromkeys(safe_samples))
     scam_unique = list(dict.fromkeys(scam_samples))
     texts = safe_unique + scam_unique

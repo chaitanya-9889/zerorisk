@@ -51,6 +51,56 @@ npm --prefix frontend run build
 
 ---
 
+## ML Accuracy & Generalization Benchmarks
+
+> Measured directly from [ml/eval_results.json](file:///c:/Users/chait/projects/zerorisk/ml/eval_results.json) (generated `2026-12-22T13:09:32Z` against reproducible snapshot [ml/eval_temporal_snapshot.json](file:///c:/Users/chait/projects/zerorisk/ml/eval_temporal_snapshot.json)). Rerun via: `backend\.venv\Scripts\python.exe -m ml.evaluate --use-snapshot ml\eval_temporal_snapshot.json --run-full-ablation --gemini-sample 40 --write-report ml\eval_results.json`.
+
+### 1. URL Shape Diagnostic (PhiUSIIL vs. Real-World Holdouts)
+
+| Dataset | Samples | Root-Only Path (%) | Has Query String (%) | Median URL Length |
+| :--- | :---: | :---: | :---: | :---: |
+| PhiUSIIL Legitimate | `20,000` | `100.0%` | `0.0%` | `27.0` |
+| PhiUSIIL Phishing | `20,000` | `71.2%` | `6.1%` | `34.0` |
+| `ml/eval_benign_urls.json` (real-world benign) | `107` | `2.8%` | `57.0%` | `52.0` |
+| Live Temporal Phishing Snapshot | `82` | `82.9%` | `3.7%` | `35.0` |
+
+### 2. Core Leak-Free Model Benchmarks (95% Wilson CIs)
+
+| Benchmark | Split / Overlap Guard | Samples | Prec [95% CI] | Rec [95% CI] | F1 | FPR [95% CI] | ROC-AUC | Thr=50 / Val-Opt |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PhiUSIIL URL (70/15/15 Domain-Grouped)** | `0` shared domains (`tr=28,244`, `val=6,043`, `te=5,713`; `tv=0, tt=0, vt=0`) | `5,713` | `0.9781` `[0.972, 0.983]` | `0.8842` `[0.872, 0.896]` | `0.9288` | `0.0181` `[0.014, 0.024]` | `0.9771` | `thr=50` (saved model: `49.2 KB`) |
+| **PhiUSIIL URL (Validation-Frozen Thr)** | Same 3-way test split; threshold `45` chosen on validation (`FPR <= 0.05`) | `5,713` | `0.9688` `[0.961, 0.975]` | `0.8879` `[0.876, 0.899]` | `0.9266` | `0.0261` `[0.021, 0.033]` | `0.9771` | `val_opt=45` |
+| **SMS/Email CSV (Template-Grouped)** | `0` shared normalized templates (`tr=24,820`, `te=4,366`) | `4,366` | `1.0000` `[0.998, 1.000]` | `0.8359` `[0.819, 0.852]` | `0.9106` | `0.0000` `[0.000, 0.002]` | `1.0000` | `thr=50` (`tn=2459, fp=0, fn=313, tp=1594`) |
+| **Indian + Hinglish Holdout (`240` msgs)** | `0` verbatim train templates (`120` benign / `120` scam) | `240` | `0.9917` `[0.955, 0.999]` | `1.0000` `[0.969, 1.000]` | `0.9959` | `0.0083` `[0.002, 0.046]` | `1.0000` | `thr=50` (`tn=119, fp=1, fn=0, tp=120`) |
+| **Indian + Hinglish (`thr=30` Medium+)** | Same 240-message holdout | `240` | `0.9756` | `1.0000` | `0.9877` | `0.0250` | `1.0000` | `thr=30` (`tn=117, fp=3, fn=0, tp=120`) |
+
+> **Corpus-Artifact Note (Public CSV Text Holdout):** Across `30,010` raw rows (`india_spam_sms.csv` + `phishing_legit_dataset_KD_10000.csv`), auditing found **`824` exact duplicates**, **`14,182` near-duplicate template rows** (`15,004` unique normalized templates), and **`50.1%` random-split test template overlap** with training rows. Near-100% accuracy on standard random splits reflects repeated phrasing templates and corpus artifacts rather than real-world adversarial difficulty.
+
+### 3. Whole-System Temporal Ablation (`82` Live Phishing + `107` Benign, `0` Shared Domains w/ Train)
+
+| Stage | Active Layers | Threat Feeds | Prec [95% CI] | Rec [95% CI] | F1 | FPR [95% CI] | ROC-AUC | Notes |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Stage A** | Layer 1 ML only (`predict_url`) | OFF | `1.0000` `[0.940, 1.000]` | `0.7317` `[0.627, 0.816]` | `0.8451` | `0.0000` `[0.000, 0.035]` | `0.9731` | `thr=50` & `val_opt=45`; `thr=30`: Rec `0.7683`, F1 `0.8690` |
+| **Stage B** | Layer 1 + Offline Spoofing/Lookalike | OFF | `1.0000` `[0.945, 1.000]` | `0.8049` `[0.706, 0.876]` | `0.8919` | `0.0000` `[0.000, 0.035]` | `0.9780` | `+7.3%` recall uplift offline; `thr=30`: Rec `0.8415`, F1 `0.9139` |
+| **Stage C** | Stage B + Live URL Intel + WHOIS/`crt.sh` | OFF | `1.0000` `[0.944, 1.000]` | `0.7927` `[0.693, 0.866]` | `0.8844` | `0.0000` `[0.000, 0.035]` | `0.9399` | True zero-overlap generalization (`0` FP after `.bank.in` fix) |
+| **Stage D** | Stage C + Gemini Layer 2 (`N=40` stratified sample) | OFF | `1.0000` `[0.832, 1.000]` | `0.9500` `[0.764, 0.991]` | `0.9744` | `0.0000` `[0.000, 0.161]` | `0.9775` | `40` live Gemini calls, `0` cache hits (`tn=20, fp=0, fn=1, tp=19`) |
+| **Stage E** | Stage C + OpenPhish / Phishunt Feeds | **ON** | `1.0000` `[0.955, 1.000]` | `1.0000` `[0.955, 1.000]` | `1.0000` | `0.0000` `[0.000, 0.035]` | `1.0000` | **Source-overlap caveat:** temporal phishing URLs originate from OpenPhish/Phishunt; use **Stages C & D** as true zero-overlap metrics |
+
+### 4. Latency Separation: Model-Only (ms) vs. Warm End-to-End API & Ablation (s)
+
+| Tier | Measurement Scope | Unit | p50 | p95 | SLA / Notes |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| PhiUSIIL XGBoost (`url_domain_grouped`) | Feature extraction + XGBoost inference only | `ms` | `0.66` | `1.51` | `< 50 ms` |
+| Layer 1 URL Model (`predict_url`, Stage A) | Full `predict_url` + TreeSHAP explanations | `ms` | `7.882` | `10.556` | `< 50 ms` |
+| Layer 1 + Offline Spoofing (Stage B) | `predict_url` + `inspect_domain_spoofing` | `ms` | `9.114` | `13.167` | `< 50 ms` |
+| Layer 1 Text Model (`predict_text`, CSV / India) | TF-IDF + signal rules + LogReg only | `ms` | `3.784` / `6.992` | `7.145` / `9.365` | `< 50 ms` |
+| **Warm End-to-End FastAPI (`NFR-01`)** | URL/SMS `/submit`, `/quick-scan`, `/feed`, `/admin/analytics` w/ Neon | `s` | `1.39–2.28` | — | **All `< 3.0 s` NFR-01** |
+| Stage C Ablation (Feeds OFF, live WHOIS/`crt.sh`) | Uncached live redirect trace + WHOIS/`crt.sh` | `s` | `3.32` | `6.297` | External WHOIS/DNS |
+| Stage D Ablation (Feeds OFF + Gemini) | Stage C + live Gemini REST (`N=40` sample) | `s` | `6.88` | `12.542` | External LLM |
+| Stage E Ablation (Feeds ON) | Stage C + in-memory TTL threat feed lookup | `s` | `3.32` | `6.297` | `< 1 ms` feed lookup overhead |
+
+---
+
 ## 2. Black-Box Test Design Tables
 
 ### 2.1 Equivalence Partitioning (EP) & Boundary Value Analysis (BVA)

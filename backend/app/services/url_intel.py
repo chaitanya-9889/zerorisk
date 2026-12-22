@@ -73,6 +73,7 @@ MULTI_PART_PUBLIC_SUFFIXES: frozenset[str] = frozenset(
         "edu.in",
         "nic.in",
         "res.in",
+        "bank.in",
         "co.uk",
         "org.uk",
         "ac.uk",
@@ -96,14 +97,14 @@ BRAND_OFFICIAL_DOMAINS: dict[str, tuple[str, ...]] = {
     "microsoft": ("microsoft.com",),
     "apple": ("apple.com",),
     "netflix": ("netflix.com",),
-    "sbi": ("sbi.co.in", "onlinesbi.sbi"),
-    "onlinesbi": ("onlinesbi.sbi", "sbi.co.in"),
-    "hdfc": ("hdfcbank.com",),
-    "hdfcbank": ("hdfcbank.com",),
-    "icici": ("icicibank.com",),
-    "icicibank": ("icicibank.com",),
-    "axis": ("axisbank.com",),
-    "axisbank": ("axisbank.com",),
+    "sbi": ("sbi.co.in", "onlinesbi.sbi", "sbi.bank.in"),
+    "onlinesbi": ("onlinesbi.sbi", "sbi.co.in", "sbi.bank.in"),
+    "hdfc": ("hdfcbank.com", "hdfc.bank.in"),
+    "hdfcbank": ("hdfcbank.com", "hdfc.bank.in"),
+    "icici": ("icicibank.com", "icici.bank.in"),
+    "icicibank": ("icicibank.com", "icici.bank.in"),
+    "axis": ("axisbank.com", "axis.bank.in"),
+    "axisbank": ("axisbank.com", "axis.bank.in"),
     "paytm": ("paytm.com",),
     "phonepe": ("phonepe.com",),
     "indiapost": ("indiapost.gov.in",),
@@ -112,7 +113,16 @@ BRAND_OFFICIAL_DOMAINS: dict[str, tuple[str, ...]] = {
     "jio": ("jio.com",),
     "airtel": ("airtel.in",),
     "github": ("github.com",),
+    "gitlab": ("gitlab.com",),
+    "bitbucket": ("bitbucket.org",),
+    "gitea": ("gitea.com", "gitea.io"),
+    "payoneer": ("payoneer.com",),
+    "payu": ("payu.in", "payu.com"),
+    "razorpay": ("razorpay.com",),
 }
+ALL_OFFICIAL_BRAND_ROOTS: frozenset[str] = frozenset(
+    dom for domains in BRAND_OFFICIAL_DOMAINS.values() for dom in domains
+)
 
 # Explicit private/reserved CIDRs enforced alongside ipaddress properties.
 BLOCKED_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
@@ -671,17 +681,18 @@ def inspect_domain_spoofing(url: str) -> DomainInspection:
     matched_targets: list[str] = []
     seen_targets: set[str] = set()
 
-    for brand, official_domains in BRAND_OFFICIAL_DOMAINS.items():
-        # Zero false positives: never flag domains whose registered root matches an allowlisted root.
-        if registered_root in official_domains and not has_punycode and not has_non_ascii:
-            continue
+    # Zero false positives: skip lookalike checks on any registered brand's verified official root.
+    if registered_root not in ALL_OFFICIAL_BRAND_ROOTS or has_punycode or has_non_ascii:
+        for brand, official_domains in BRAND_OFFICIAL_DOMAINS.items():
+            if registered_root in official_domains and not has_punycode and not has_non_ascii:
+                continue
 
-        if any(_token_matches_brand(tok, brand) for tok in tokens):
-            matched_brands.append(brand)
-            for target in official_domains:
-                if target not in seen_targets:
-                    seen_targets.add(target)
-                    matched_targets.append(target)
+            if any(_token_matches_brand(tok, brand) for tok in tokens):
+                matched_brands.append(brand)
+                for target in official_domains:
+                    if target not in seen_targets:
+                        seen_targets.add(target)
+                        matched_targets.append(target)
 
     return DomainInspection(
         raw_domain=raw_host,

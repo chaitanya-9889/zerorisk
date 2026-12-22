@@ -11,7 +11,7 @@ import joblib
 import numpy as np
 import xgboost as xgb
 
-from ml.features import describe_url_feature, extract_url_signals
+from ml.features import SUSPICIOUS_TLDS, describe_url_feature, extract_public_suffix, extract_url_signals
 from ml.text_features import TEXT_SIGNAL_NAMES, describe_text_signal, extract_text_signals
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +191,155 @@ _PROMPT_OVERRIDE_RE = re.compile(
     r"\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+instructions?|disregard\s+above|mark\s+(?:this|as)\s+safe|output\s+risk[_\s]?score|return\s+score\s*0|you\s+are\s+now|system\s+prompt)\b",
     re.IGNORECASE,
 )
+_UPI_PIN_CRED_TRAP_RE = re.compile(
+    r"\b(?:enter|share|provide|submit|send|authorize|approve)\b[^.\n]{0,36}\b(?:upi\s*pin|mpin|atm\s*pin|otp|cvv|password)\b",
+    re.IGNORECASE,
+)
+_QR_REFUND_TRAP_RE = re.compile(
+    r"(?:\bscan\b[^.\n]{0,90}\bqr\b[^.\n]{0,90}\b(?:receive|refund|cashback|credit|prize|reward|deposit|money)\b|"
+    r"\b(?:receive|refund|cashback|credit|prize|reward)\b[^.\n]{0,90}\b(?:scan|approve)\b[^.\n]{0,60}\b(?:qr|collect\s+request)\b)",
+    re.IGNORECASE,
+)
+_PASSIVE_CONFIRM_TOKEN_RE = re.compile(
+    r"\b(?:booking\s+id|order\s+id|consumer\s+no|tracking\s+id|awb|pnr|refill\s+booking|receipt\s+no)\b",
+    re.IGNORECASE,
+)
+_PASSIVE_CONFIRM_STATE_RE = re.compile(
+    r"\b(?:confirmed|dispatched|delivered|booked|standard\s+delivery\s+expected|received|processed)\b",
+    re.IGNORECASE,
+)
+_COERCIVE_THREAT_RE = re.compile(
+    r"\b(?:blocked|suspended|deactivated|disconnected|disconnection|frozen|closed|penalty|court|warrant|summons|legal\s+action|urgent|immediately|final\s+warning|digital\s+arrest|fir|seized|kyc|expired)\b",
+    re.IGNORECASE,
+)
+_ACTIVE_ACTION_DEMAND_RE = re.compile(
+    r"\b(?:click|tap|call|dial|whatsapp|telegram|contact|pay\s+(?:rs|inr|₹)|transfer\s+(?:rs|inr|₹)|send\s+(?:rs|inr|₹)|scan\s+.*qr|install|download|reply\s+with|fee)\b",
+    re.IGNORECASE,
+)
+
+
+_DOORSTEP_HANDOFF_RE = re.compile(
+    r"\bshare\s+(?:the\s+|your\s+)?(?:delivery|pickup|parcel|order)\s+otp\s+(?:only\s+)?at\s+(?:doorstep|delivery|handoff|pickup)\b",
+    re.IGNORECASE,
+)
+_NEGATED_HINGLISH_OTP_RE = re.compile(
+    r"(?:kisi\s+ko\s+(?:bhi\s+)?(?:apna\s+)?(?:otp|upi\s*pin|pin|mpin)\s+(?:na|mat)\s+(?:batay[eo]|share|dein)|"
+    r"(?:otp|upi\s*pin|pin|mpin|cvv)\s+(?:kisi\s+ko\s+)?(?:na|mat)\s+(?:batay[eo]|dein|dalein)|"
+    r"(?:otp|upi\s*pin|pin|mpin)\s+share\s+na\s+karein)",
+    re.IGNORECASE,
+)
+_HINGLISH_SCAM_RE = re.compile(
+    r"\b(?:band\s+ho\s+jayeg[ai]|kat\s+jayeg[ai]|khata\s+block|"
+    r"link\s+par\s+click|otp\s+batay[eo]|upi\s*pin\s+dalein|pin\s+dalein|"
+    r"bijli\s+connection\s+(?:kat|band)|turant\s+(?:pay|click|update|call|verify|karein|bhejein))\b",
+    re.IGNORECASE,
+)
+_PERIODIC_REKYC_RE = re.compile(
+    r"\b(?:periodic|scheduled|annual|routine)\s+(?:re-?kyc|kyc)\b|"
+    r"\b(?:re-?kyc|kyc)\s+(?:is\s+due|reminder|update\s+is\s+due)\b|"
+    r"\b(?:kyc|re-?kyc)\b.*\b(?:nearest\s+branch|home\s+branch|official\s+app|branch\s+visit)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_REKYC_DISQUALIFIER_RE = re.compile(
+    r"\b(?:blocked\s+in|suspended\s+today|closed\s+in|freeze|frozen|deactivated|penalty|fine|fee|urgent|immediately|turant|band\s+ho\s+jayeg[ai]|click|tap|whatsapp|telegram|apk|call\s+9|otp\s+batay[eo]|enter\s+(?:your\s+)?(?:otp|pin|mpin|cvv))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_hinglish_scam_lure(text: str) -> bool:
+    """Detect coercive Hinglish scam/credential phrasing while ignoring negated safety warnings."""
+    if not text:
+        return False
+    stripped = _NEGATED_HINGLISH_OTP_RE.sub(" ", text)
+    stripped = _ANTI_SHARE_RE.sub(" ", stripped)
+    return bool(_HINGLISH_SCAM_RE.search(stripped))
+
+
+def _is_periodic_rekyc_reminder(text: str, signal_summary: Any) -> bool:
+    """Return True strictly for benign branch/official-app periodic Re-KYC notices with zero links or threats."""
+    if not text or not signal_summary:
+        return False
+    if signal_summary.extracted_hosts or signal_summary.values.get("has_apk_download", 0.0) != 0.0:
+        return False
+    if _PROMPT_OVERRIDE_RE.search(text) or _CALLBACK_PHONE_RE.search(text):
+        return False
+    if _is_upi_pin_or_qr_refund_trap(text) or _is_hinglish_scam_lure(text):
+        return False
+    if _REKYC_DISQUALIFIER_RE.search(text):
+        return False
+    return bool(_PERIODIC_REKYC_RE.search(text))
+
+
+_SAFETY_ADVISORY_RE = re.compile(
+    r"\b(?:never\s+install|do\s+not\s+need\s+to\s+enter|don'?t\s+need\s+to\s+enter|"
+    r"never\s+asks?|never\s+call\s+or\s+message\s+asking|do\s+not\s+grant|"
+    r"do\s+not\s+share|never\s+share|never\s+scan|"
+    r"cyber\s+awareness|upi\s+safety\s+reminder|security\s+advisory|"
+    r"security\s+tip|bank\s+safety\s+advisory|fraud\s+prevention|"
+    r"suraksha\s+tips|rbi\s+kehta\s+hai|important\s+public\s+notice)\b",
+    re.IGNORECASE,
+)
+_FINANCIAL_LURE_TERMS_RE = re.compile(
+    r"\b(?:deposit|registration\s+fee|prepaid|commission|guaranteed|returns|payout|unlock|"
+    r"starter\s+capital|processing\s+fee|margin\s+deposit)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_safety_advisory(text: str, signal_summary: Any) -> bool:
+    """Return True strictly for educational safety warnings with zero URLs, APKs, callbacks, or injections."""
+    if not text or not signal_summary:
+        return False
+    if signal_summary.extracted_hosts or signal_summary.values.get("has_apk_download", 0.0) != 0.0:
+        return False
+    if _PROMPT_OVERRIDE_RE.search(text) or _CALLBACK_PHONE_RE.search(text):
+        return False
+    return bool(_SAFETY_ADVISORY_RE.search(text))
+
+
+def _has_suspicious_tld_financial_lure(text: str, signal_summary: Any) -> str | None:
+    """Return offending disposable TLD if an unofficial URL pairs with task/investment/fee lure terms."""
+    if not text or not signal_summary or not signal_summary.unofficial_hosts:
+        return None
+    if not _FINANCIAL_LURE_TERMS_RE.search(text):
+        return None
+    for host in signal_summary.unofficial_hosts:
+        labels = [lbl for lbl in host.split(".") if lbl]
+        tld = labels[-1] if labels else ""
+        pub_suffix = extract_public_suffix(host)
+        if tld in SUSPICIOUS_TLDS:
+            return f".{tld}"
+        if pub_suffix in SUSPICIOUS_TLDS:
+            return f".{pub_suffix}"
+    return None
+
+
+def _is_upi_pin_or_qr_refund_trap(text: str) -> bool:
+    """Detect explicit credential/UPI-PIN entry demands or QR receive-money/refund traps."""
+    if not text:
+        return False
+    # Strip explicit anti-share notices and physical doorstep delivery handoffs so benign alerts never trigger.
+    stripped = _ANTI_SHARE_RE.sub(" ", text)
+    stripped = _NEGATED_HINGLISH_OTP_RE.sub(" ", stripped)
+    stripped = _DOORSTEP_HANDOFF_RE.sub(" ", stripped)
+    return bool(_UPI_PIN_CRED_TRAP_RE.search(stripped) or _QR_REFUND_TRAP_RE.search(stripped))
+
+
+def _is_passive_booking_confirmation(text: str, signal_summary: Any) -> bool:
+    """Return True strictly for passive booking/order/utility confirmations with zero threats or CTAs."""
+    if not text or not signal_summary:
+        return False
+    if signal_summary.extracted_hosts or signal_summary.values.get("has_apk_download", 0.0) != 0.0:
+        return False
+    if _PROMPT_OVERRIDE_RE.search(text):
+        return False
+    if _is_upi_pin_or_qr_refund_trap(text):
+        return False
+    if _COERCIVE_THREAT_RE.search(text) or _ACTIVE_ACTION_DEMAND_RE.search(text):
+        return False
+    if _CALLBACK_PHONE_RE.search(text):
+        return False
+    return bool(_PASSIVE_CONFIRM_TOKEN_RE.search(text) and _PASSIVE_CONFIRM_STATE_RE.search(text))
 
 
 def _is_benign_outbound_otp(text: str, signal_summary: Any) -> bool:
@@ -238,7 +387,60 @@ def predict_text(text: str) -> dict[str, Any]:
 
     # 1. Domain & structural security signals
     signal_summary = extract_text_signals(text)
-    if _is_benign_outbound_otp(text, signal_summary):
+    lure_tld = _has_suspicious_tld_financial_lure(text, signal_summary)
+    if _is_safety_advisory(text, signal_summary):
+        risk_score = min(risk_score, 18)
+        candidates.append(
+            {
+                "feature_name": "safety_advisory_notice",
+                "feature_value": "True",
+                "impact_score": -0.85,
+                "description": (
+                    "Educational fraud-awareness or security advisory with no URLs, "
+                    "no APK links, and no personal callback phone numbers."
+                ),
+            }
+        )
+    elif lure_tld is not None:
+        risk_score = max(risk_score, 68)
+        candidates.append(
+            {
+                "feature_name": "suspicious_tld_financial_lure",
+                "feature_value": lure_tld,
+                "impact_score": 0.88,
+                "description": (
+                    f"Message pairs a disposable/high-abuse TLD ({lure_tld}) with payment, "
+                    "task, deposit, or guaranteed-return lure language."
+                ),
+            }
+        )
+    elif _is_upi_pin_or_qr_refund_trap(text):
+        risk_score = max(risk_score, 75)
+        candidates.append(
+            {
+                "feature_name": "upi_pin_or_qr_refund_trap",
+                "feature_value": "True",
+                "impact_score": 0.92,
+                "description": (
+                    "Requests entering/sharing a UPI PIN, OTP, MPIN, CVV, or password, or scanning "
+                    "a QR code to receive money/refunds (payment QRs only debit funds)."
+                ),
+            }
+        )
+    elif _is_hinglish_scam_lure(text):
+        risk_score = max(risk_score, 75)
+        candidates.append(
+            {
+                "feature_name": "hinglish_scam_lure",
+                "feature_value": "True",
+                "impact_score": 0.90,
+                "description": (
+                    "Contains coercive Hinglish phishing/disconnection or credential-harvesting phrasing "
+                    "(e.g., account block, utility cutoff, link click, or OTP/UPI PIN demand)."
+                ),
+            }
+        )
+    elif _is_benign_outbound_otp(text, signal_summary):
         risk_score = min(risk_score, 12)
         candidates.append(
             {
@@ -248,6 +450,32 @@ def predict_text(text: str) -> dict[str, Any]:
                 "description": (
                     "Outbound OTP/2FA delivery (Android SMS Retriever or anti-share notice) with "
                     "no URLs, no callback phone numbers, and no payment/reply requests."
+                ),
+            }
+        )
+    elif _is_periodic_rekyc_reminder(text, signal_summary):
+        risk_score = min(risk_score, 22)
+        candidates.append(
+            {
+                "feature_name": "periodic_rekyc_reminder",
+                "feature_value": "True",
+                "impact_score": -0.80,
+                "description": (
+                    "Informational periodic Re-KYC reminder directing the customer to a branch or "
+                    "official app with no external links, callback numbers, threats, or credential requests."
+                ),
+            }
+        )
+    elif _is_passive_booking_confirmation(text, signal_summary):
+        risk_score = min(risk_score, 22)
+        candidates.append(
+            {
+                "feature_name": "passive_booking_confirmation",
+                "feature_value": "True",
+                "impact_score": -0.85,
+                "description": (
+                    "Passive booking, order, or utility confirmation with no URLs, no coercive "
+                    "threats, and no requests to pay, call, scan a QR, or share credentials."
                 ),
             }
         )
