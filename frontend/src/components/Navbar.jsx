@@ -27,7 +27,7 @@ export default function Navbar() {
       <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-5">
           <Link to={isAuthenticated ? '/scan' : '/login'} className="shrink-0">
-            <ZeroRiskLogo size={24} showWordmark />
+            <ZeroRiskLogo size={32} iconClassName="h-8 w-8" showWordmark />
           </Link>
 
           <nav className="flex items-center gap-1 overflow-x-auto" aria-label="Primary">

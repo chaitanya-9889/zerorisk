@@ -53,7 +53,7 @@ export default function LoginPage() {
 
       <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-700/50 bg-[#12161F]/35 p-8 shadow-[0_8px_32px_rgba(0,0,0,0.45)] backdrop-blur-sm">
         <div className="mb-6 flex flex-col items-center text-center">
-          <ZeroRiskLogo size={40} showWordmark={false} />
+          <ZeroRiskLogo size={56} iconClassName="h-14 w-14" showWordmark={false} />
           <h1 className="mt-4 text-xl font-semibold tracking-tight text-white">
             Sign in to ZeroRisk
           </h1>
