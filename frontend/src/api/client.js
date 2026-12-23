@@ -1,9 +1,12 @@
 import axios from 'axios'
 
+const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '')
+
 export const API_BASE_URL =
-  (import.meta.env.VITE_API_BASE_URL || '')
-    .trim()
-    .replace(/\/+$/, '') || 'http://127.0.0.1:8000'
+  configuredApiBaseUrl ||
+  (import.meta.env.PROD ? '/api' : 'http://127.0.0.1:8000')
 
 export const TOKEN_STORAGE_KEY = 'zerorisk_access_token'
 export const UNAUTHORIZED_EVENT = 'zerorisk:unauthorized'
@@ -34,8 +37,11 @@ export function extractApiError(error, fallback = 'Something went wrong. Please 
       .map((item) => item?.msg || item?.message || JSON.stringify(item))
       .join(' ')
   }
+  if (error?.code === 'ECONNABORTED') {
+    return 'The ZeroRisk API took too long to respond. Please try again in a moment.'
+  }
   if (error?.message && !error?.response) {
-    return 'Unable to reach the ZeroRisk API server. Check that FastAPI is running.'
+    return 'Unable to reach the ZeroRisk API server. Please check that the service is reachable.'
   }
   return fallback
 }
@@ -45,7 +51,7 @@ const apiClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 15000,
+  timeout: 45000,
 })
 
 apiClient.interceptors.request.use((config) => {
