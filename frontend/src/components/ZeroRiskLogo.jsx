@@ -11,7 +11,7 @@ export default function ZeroRiskLogo({
         alt="ZeroRisk"
         width={size}
         height={size}
-        className={`shrink-0 rounded-lg object-cover ${iconClassName}`}
+        className={`shrink-0 object-contain drop-shadow-[0_0_8px_rgba(34,211,238,0.4)] ${iconClassName}`}
       />
       {showWordmark && (
         <span className="text-base font-bold tracking-tight">
