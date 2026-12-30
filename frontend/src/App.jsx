@@ -1,14 +1,16 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import Navbar from './components/Navbar'
 import ProtectedRoute from './components/ProtectedRoute'
 import { AuthProvider } from './context/AuthContext'
-import AdminAnalyticsPage from './pages/AdminAnalyticsPage'
-import AnalystQueuePage from './pages/AnalystQueuePage'
-import CommunityFeedPage from './pages/CommunityFeedPage'
 import LoginPage from './pages/LoginPage'
-import MyReportsPage from './pages/MyReportsPage'
 import RegisterPage from './pages/RegisterPage'
 import ScanPage from './pages/ScanPage'
+
+const AdminAnalyticsPage = lazy(() => import('./pages/AdminAnalyticsPage'))
+const AnalystQueuePage = lazy(() => import('./pages/AnalystQueuePage'))
+const CommunityFeedPage = lazy(() => import('./pages/CommunityFeedPage'))
+const MyReportsPage = lazy(() => import('./pages/MyReportsPage'))
 
 function AppShell() {
   const { pathname } = useLocation()
@@ -18,6 +20,7 @@ function AppShell() {
     <div className={`min-h-screen text-zinc-100 ${isAuthPage ? '' : 'obsidian-dot-grid'}`}>
       <Navbar />
       <main>
+        <Suspense fallback={<p className="p-8 text-center text-zinc-400">Loading…</p>}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
@@ -56,6 +59,7 @@ function AppShell() {
           />
           <Route path="*" element={<Navigate to="/scan" replace />} />
         </Routes>
+        </Suspense>
       </main>
     </div>
   )

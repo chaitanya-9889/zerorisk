@@ -33,27 +33,33 @@ export function AuthProvider({ children }) {
     }
 
     let cancelled = false
-    apiClient
-      .get('/auth/me')
-      .then((res) => {
-        if (!cancelled) {
+    let retryTimer
+    // A sleeping backend can fail the first request. Retry, and keep the token
+    // unless the server actually rejects it.
+    const loadUser = (attempt) => {
+      apiClient
+        .get('/auth/me')
+        .then((res) => {
+          if (cancelled) return
           setUser(res.data)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          clearStoredToken()
-          setUser(null)
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
           setLoading(false)
-        }
-      })
+        })
+        .catch((error) => {
+          if (cancelled) return
+          const status = error?.response?.status
+          if ((!status || status >= 500) && attempt < 3) {
+            retryTimer = setTimeout(() => loadUser(attempt + 1), 3000 * (attempt + 1))
+            return
+          }
+          if (status === 401) clearStoredToken()
+          setLoading(false)
+        })
+    }
+    loadUser(0)
 
     return () => {
       cancelled = true
+      clearTimeout(retryTimer)
     }
   }, [])
 
