@@ -202,7 +202,7 @@ def test_submit_image_valid_png_with_url_intel_and_cleanup(monkeypatch: pytest.M
 def test_submit_image_validation_rejects_bad_mime_and_oversized(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reject unauthenticated, unsupported MIME types (400), and >5 MB uploads (413)."""
+    """Reject unauthenticated, unsupported MIME types (400), and >4 MB uploads (413)."""
     suffix = uuid.uuid4().hex[:10]
     user_ids: list[int] = []
     try:
@@ -230,7 +230,7 @@ def test_submit_image_validation_rejects_bad_mime_and_oversized(
             )
             assert empty_file.status_code == 400
 
-            oversized_bytes = b"\x00" * ((5 * 1024 * 1024) + 1)
+            oversized_bytes = b"\x00" * ((4 * 1024 * 1024) + 1)
             too_big = client.post(
                 "/reports/submit-image",
                 files={"file": ("huge.png", oversized_bytes, "image/png")},

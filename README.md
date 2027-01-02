@@ -38,25 +38,37 @@ Repository: [https://github.com/chaitanya-9889/zerorisk](https://github.com/chai
 
 ## Leak-Free ML Accuracy & Latency Summary
 
-Measured from [ml/eval_results.json](ml/eval_results.json) (see [docs/testing-qa.md](docs/testing-qa.md) for 95% Wilson CIs, URL-shape bias diagnostics, and the `50.1%` CSV template-leak audit):
+Measured directly from [ml/eval_results.json](ml/eval_results.json) (generated `2026-12-22T13:16:27Z`; see [docs/testing-qa.md](docs/testing-qa.md) for full 95% Wilson CIs, URL-shape bias diagnostics, and the `50.1%` CSV template-leak audit):
 
-| Clean Generalization Benchmark | Samples | Precision | Recall | F1 | FPR | ROC-AUC |
+### Headline Generalization Results (Full-Sample, Leak-Free)
+
+- **Live Temporal URLs (`N = 189`, Feeds OFF — Stage B: Layer 1 + Offline Spoofing):** **80.49% recall (80.5%) and 0.00% FPR** (100.00% precision, 89.19% F1, `0.9780` ROC-AUC). Stage C (Live Redirects & WHOIS/`crt.sh`, Feeds OFF) measured **79.27% recall and 0.00% FPR** (88.44% F1, `0.9399` ROC-AUC), as dead or redacted phishing domains limited live-lookup gains on this snapshot.
+- **Unseen-Domain URL Split (`N = 5,713`, 3-way PhiUSIIL, `0` shared domains):** **97.81% precision, 88.42% recall, 1.81% FPR** (92.88% F1, `0.9771` ROC-AUC) at `thr=50` (`96.88%` prec / `88.79%` rec / `2.61%` FPR at validation-frozen `val_opt=45`).
+- **Untouched Text Generalization (`N = 4,366`, Template-Grouped CSV, `0` shared normalized templates):** **83.59% recall, 91.06% F1, 0.00% FPR** (100.00% precision, `1.0000` ROC-AUC) — primary untouched text benchmark.
+
+| Benchmark | Samples | Precision | Recall | F1 | FPR | ROC-AUC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Unseen-Domain URL Test (`3-way`, `0` shared domains, `thr=50` / `val_opt=45`)** | `5,713` | `97.8%` / `96.9%` | `88.4%` / `88.8%` | `0.929` / `0.927` | `1.8%` / `2.6%` | `0.977` |
-| **Temporal Live vs. Benign — Stage A (ML alone, Feeds OFF)** | `189` | `100.0%` | `73.2%` | `0.845` | `0.0%` | `0.973` |
-| **Temporal — Stage B (+ offline spoofing, Feeds OFF)** | `189` | `100.0%` | `80.5%` | `0.892` | `0.0%` | `0.978` |
-| **Temporal — Stage C (+ live WHOIS/`crt.sh`, Feeds OFF)** | `189` | `100.0%` | `79.3%` | `0.884` | `0.0%` | `0.940` |
-| **SMS/Email CSV (template-grouped, `0` shared templates)** | `4,366` | `100.0%` | `83.6%` | `0.911` | `0.0%` | `1.000` |
+| **PhiUSIIL URL (3-way, `0` shared domains, `thr=50`)** | `5,713` | `97.81%` | `88.42%` | `92.88%` | `1.81%` | `0.9771` |
+| **PhiUSIIL URL (validation-frozen `val_opt=45`)** | `5,713` | `96.88%` | `88.79%` | `92.66%` | `2.61%` | `0.9771` |
+| **Temporal URL — Stage A (ML alone, Feeds OFF)** | `189` | `100.00%` | `73.17%` | `84.51%` | `0.00%` | `0.9731` |
+| **Temporal URL — Stage B (+ offline spoofing, Feeds OFF)** | `189` | `100.00%` | `80.49%` | `89.19%` | `0.00%` | `0.9780` |
+| **Temporal URL — Stage C (+ live redirects & WHOIS/`crt.sh`, Feeds OFF)** | `189` | `100.00%` | `79.27%` | `88.44%` | `0.00%` | `0.9399` |
+| **Temporal URL — Stage D (Feeds OFF + Gemini, exploratory subsample)** | `40` | `100.00%` `[83.18%, 100.00%]` | `95.00%` `[76.39%, 99.11%]` | `97.44%` | `0.00%` `[0.00%, 16.11%]` | `0.9775` |
+| **Temporal URL — Stage E (Feeds ON — source-overlap caveat\*)** | `189` | `100.00%` | `100.00%` | `100.00%` | `0.00%` | `1.0000` |
+| **SMS/Email CSV (template-grouped, `0` shared templates)** | `4,366` | `100.00%` | `83.59%` | `91.06%` | `0.00%` | `1.0000` |
+| **Indian/Hinglish Suite (tuned validation / regression suite)** | `240` | `99.17%` | `100.00%` | `99.59%` | `0.83%` | `1.0000` |
 
-- **Methodology Notes & Caveated Checks:**
-  - Live WHOIS/redirects (**Stage C, `79.3%` recall**) did not beat offline **Stage B (`80.5%` recall)** on this snapshot due to dead or redacted phishing domains.
+\* *Temporal phishing URLs originate from OpenPhish/Phishunt. **Stages B/C/D (Feeds OFF)** are the leak-free generalization figures; **Stage E (Feeds ON)** is a circular feed-integration sanity check.*
+
+- **Evaluation Rigor & Caveats:**
+  - **Stage D (`95.00%` recall, `19/20` phishing, `0.00%` FPR)** is an **exploratory subsample (`N = 40`, 20 phishing / 20 benign)** with wide 95% Wilson CIs (recall `[76.39%, 99.11%]`, precision `[83.18%, 100.00%]`, FPR `[0.00%, 16.11%]`). It is not a full-sample headline metric; `ml/eval_ablation_cache.json` is gitignored (`gemini_cache_hits=40` in the saved JSON — pass `--refresh-stage-c` for fresh live Gemini calls).
+  - **Stage E (`100.00%` recall, `N = 189`)** has direct OpenPhish/Phishunt source overlap and verifies feed-matching integration rather than unseen-threat generalization.
+  - **240-message Indian/Hinglish suite (`99.59%` F1, `100.00%` recall, `0.83%` FPR)** is a **tuned validation / regression suite** — error analysis on this set guided training rules and examples, so it is not an untouched blind test set. A separate untouched blind Indian/Hinglish holdout set is tracked as the next ML evaluation step.
   - **19 benign hostnames** in `ml/eval_benign_urls.json` also appear in app/ML brand/trusted domain lists; `ml/evaluate.py` logs this overlap and reports a strict zero-code-overlap temporal subset when rerun locally.
-  - **Stage D** (`95%` recall, `19/20` phish, **95% CI `[76.4%–99.1%]`**) is an **exploratory 40-URL subsample** (`ml/eval_ablation_cache.json` is gitignored — pass `--refresh-stage-c` for fresh live Gemini calls).
-  - **Stage E** (`100%` with OpenPhish/Phishunt Feeds ON) is a **circular feed-integration sanity check** (not generalization accuracy), since temporal phishing URLs originate from those feeds.
-  - The **240-message Indian/Hinglish set** (`99.2%` prec, `100.0%` rec, `0.8%` FPR) was iterated alongside text rule/model tuning and is an **internal development holdout** to validate on a fresh blind external collection.
 
-- **Model-Only Inference Latency (ms):** URL XGBoost `0.57 ms` p50 (`0.84 ms` p95); `predict_url` + SHAP `5.29 ms` p50 (`6.68 ms` p95); Stage B `6.13 ms` p50 (`9.01 ms` p95); `predict_text` `3.51–6.99 ms` p50 (`6.78–9.24 ms` p95).
-- **Warm End-to-End FastAPI Latency (`NFR-01`):** `1.39s–2.28s` across `/submit`, `/quick-scan`, `/feed`, and `/admin/analytics` with Neon PostgreSQL (all `< 3.0s` SLA).
+- **Latency (Strictly Separated):**
+  - **Layer 1 Model-Only Inference Latency (ms):** URL XGBoost `0.572 ms` p50 (`0.835 ms` p95); `predict_url` + TreeSHAP (Stage A) `5.287 ms` p50 (`6.675 ms` p95); Stage B `6.126 ms` p50 (`9.011 ms` p95); `predict_text` `3.514 ms` p50 (`6.779 ms` p95) on CSV and `6.986 ms` p50 (`9.238 ms` p95) on Indian/Hinglish.
+  - **Warm End-to-End FastAPI Latency (`NFR-01`):** `1.39s–2.28s` across `/submit`, `/quick-scan`, `/feed`, and `/admin/analytics` with Neon PostgreSQL (all under the `3.0s` SLA).
 
 ---
 
