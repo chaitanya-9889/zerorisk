@@ -17,7 +17,7 @@ import apiClient, { extractApiError } from '../api/client'
 import RiskCard from '../components/RiskCard'
 
 const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
 const PIPELINE_STEPS = [
   'Lexical ML & PSL Calibration',
@@ -341,7 +341,7 @@ export default function ScanPage() {
     }
     if (file.size > MAX_IMAGE_BYTES) {
       clearSelectedFile()
-      setError('Image exceeds the 5 MB maximum upload size.')
+      setError('Image exceeds the 4 MB maximum upload size.')
       return
     }
     if (previewUrl) {
@@ -693,7 +693,7 @@ export default function ScanPage() {
                         Drop, paste, or click to upload image / QR
                       </p>
                       <p className="mt-1 text-[11px] text-zinc-400">
-                        PNG, JPEG, or WEBP (max 5 MB)
+                        PNG, JPEG, or WEBP (max 4 MB)
                       </p>
                     </div>
                   ) : (

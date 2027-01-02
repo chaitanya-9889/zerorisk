@@ -283,7 +283,7 @@ function showSavedReportConfirmation(reportId) {
   portalLink.href = '#'
   portalLink.addEventListener('click', (evt) => {
     evt.preventDefault()
-    const base = currentState?.portalBaseUrl || 'http://localhost:5173'
+    const base = currentState?.portalBaseUrl || 'https://zerorisk-one.vercel.app'
     chrome.tabs.create({ url: `${base}/my-reports` })
   })
   reportConfirmation.appendChild(portalLink)
@@ -479,7 +479,7 @@ saveSettingsBtn.addEventListener('click', async () => {
 
 registerLink.addEventListener('click', (e) => {
   e.preventDefault()
-  const base = currentState?.portalBaseUrl || 'http://localhost:5173'
+  const base = currentState?.portalBaseUrl || 'https://zerorisk-one.vercel.app'
   chrome.tabs.create({ url: `${base}/register` })
 })
 

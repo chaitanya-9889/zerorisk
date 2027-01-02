@@ -1,5 +1,5 @@
-const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000'
-const DEFAULT_PORTAL_BASE_URL = 'http://localhost:5173'
+const DEFAULT_API_BASE_URL = 'https://zerorisk-one.vercel.app/api'
+const DEFAULT_PORTAL_BASE_URL = 'https://zerorisk-one.vercel.app'
 const WEBMAIL_HOSTS = new Set([
   'mail.google.com',
   'outlook.live.com',

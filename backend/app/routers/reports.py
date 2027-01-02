@@ -82,7 +82,7 @@ MATURE_DOMAIN_AGE_DAYS = 365
 YOUNG_MIRROR_AGE_DAYS = 90
 _ROTATING_MIRROR_SLD_RE = re.compile(r"^[a-z0-9]{3,14}$")
 ALLOWED_IMAGE_MIME_TYPES: frozenset[str] = frozenset({"image/png", "image/jpeg", "image/webp"})
-MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
 IMAGE_READ_CHUNK_BYTES = 64 * 1024
 Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
@@ -927,7 +927,7 @@ def _sanitize_and_strip_image_metadata(image_bytes: bytes, mime_type: str) -> tu
 
 
 def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
-    """Validate MIME type, 5 MB chunked cap, magic bytes, pixel cap, and strip EXIF/GPS metadata."""
+    """Validate MIME type, 4 MB chunked cap, magic bytes, pixel cap, and strip EXIF/GPS metadata."""
     mime_type = (file.content_type or "").split(";", 1)[0].strip().lower()
     if mime_type not in ALLOWED_IMAGE_MIME_TYPES:
         raise HTTPException(
@@ -946,7 +946,7 @@ def _read_validated_image_upload(file: UploadFile) -> tuple[bytes, str]:
         if total_bytes > MAX_IMAGE_UPLOAD_BYTES:
             raise HTTPException(
                 status_code=413,
-                detail="Image file exceeds the 5 MB upload limit.",
+                detail="Image file exceeds the 4 MB upload limit.",
             )
         chunks.append(chunk)
 
