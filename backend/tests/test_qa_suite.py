@@ -29,7 +29,7 @@ from app.services.clustering import attach_wave_clusters
 from app.services.url_intel import UrlIntelResult, analyze_url_intel, inspect_domain_spoofing
 from app.services.whois_service import FALLBACK_STATUS, lookup_whois, normalize_domain
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MINIMAL_PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
@@ -308,7 +308,7 @@ def test_blackbox_ep_bva_text_url_and_risk_bands(monkeypatch: pytest.MonkeyPatch
 
 
 def test_blackbox_ep_bva_image_upload_mime_and_size(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify allowed MIME types, unsupported MIME 400, and exact 5 MB boundary 201 vs 413."""
+    """Verify allowed MIME types, unsupported MIME 400, and exact 4 MB boundary 201 vs 413."""
     suffix = uuid.uuid4().hex[:10]
     monkeypatch.setenv("GEMINI_API_KEY", "mock-key-for-qa")
 
@@ -367,7 +367,7 @@ def test_blackbox_ep_bva_image_upload_mime_and_size(monkeypatch: pytest.MonkeyPa
             )
             user_ids.append(uid)
 
-            # Allowed MIME types under 5 MB with matching magic bytes -> 201
+            # Allowed MIME types under 4 MB with matching magic bytes -> 201
             for mime, filename, payload_bytes in (
                 ("image/png", "sample.png", MINIMAL_PNG_BYTES),
                 ("image/jpeg", "sample.jpg", _make_sample_image_bytes("JPEG")),
@@ -390,25 +390,25 @@ def test_blackbox_ep_bva_image_upload_mime_and_size(monkeypatch: pytest.MonkeyPa
                 )
                 assert res.status_code == 400
 
-            # Exact 5 MB boundary -> 201
-            exact_5mb = MINIMAL_PNG_BYTES + (b"\x00" * (MAX_IMAGE_BYTES - len(MINIMAL_PNG_BYTES)))
-            assert len(exact_5mb) == MAX_IMAGE_BYTES
+            # Exact 4 MB boundary -> 201
+            exact_4mb = MINIMAL_PNG_BYTES + (b"\x00" * (MAX_IMAGE_BYTES - len(MINIMAL_PNG_BYTES)))
+            assert len(exact_4mb) == MAX_IMAGE_BYTES
             res_exact = client.post(
                 "/reports/submit-image",
-                files={"file": ("exact5mb.png", exact_5mb, "image/png")},
+                files={"file": ("exact4mb.png", exact_4mb, "image/png")},
                 headers=headers,
             )
             assert res_exact.status_code == 201, res_exact.text
             report_ids.append(res_exact.json()["id"])
 
-            # 5 MB + 1 byte -> 413 without DB insert
+            # 4 MB + 1 byte -> 413 without DB insert
             with SessionLocal() as db:
                 before_count = int(db.scalar(select(func.count(Report.id))) or 0)
 
-            over_5mb = exact_5mb + b"\x00"
+            over_4mb = exact_4mb + b"\x00"
             res_over = client.post(
                 "/reports/submit-image",
-                files={"file": ("over5mb.png", over_5mb, "image/png")},
+                files={"file": ("over4mb.png", over_4mb, "image/png")},
                 headers=headers,
             )
             assert res_over.status_code == 413

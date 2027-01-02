@@ -453,7 +453,7 @@ def test_role_lockdown_rate_limits_image_hardening_and_wave_poisoning(
             )
             assert promoted.status_code == 200 and promoted.json()["role"] == "Analyst"
 
-            # 3. Fake PNG magic bytes -> 400; >5 MB -> 413; decompression bomb -> 400.
+            # 3. Fake PNG magic bytes -> 400; >4 MB -> 413; decompression bomb -> 400.
             fake_png = client.post(
                 "/reports/submit-image",
                 files={"file": ("fake.png", b"not-a-real-png-header", "image/png")},
@@ -463,7 +463,7 @@ def test_role_lockdown_rate_limits_image_hardening_and_wave_poisoning(
 
             oversized = client.post(
                 "/reports/submit-image",
-                files={"file": ("huge.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024), "image/png")},
+                files={"file": ("huge.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * (4 * 1024 * 1024), "image/png")},
                 headers=user_hdr,
             )
             assert oversized.status_code == 413
